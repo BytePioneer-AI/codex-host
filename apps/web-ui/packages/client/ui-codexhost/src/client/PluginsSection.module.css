@@ -96,11 +96,29 @@
 }
 
 :global([data-phone]) .root {
-  --plugin-workspace-foot: max(12px, env(safe-area-inset-bottom));
+  --plugin-workspace-gutter: 16px;
+  --plugin-workspace-foot: max(12px, env(safe-area-inset-bottom, 0px));
 }
 
 :global([data-phone]) .head {
-  padding-top: max(52px, calc(env(safe-area-inset-top) + 48px));
+  padding: var(--dsh-phone-page-top)
+    calc(var(--plugin-workspace-gutter) + env(safe-area-inset-right, 0px)) 0
+    calc(var(--plugin-workspace-gutter) + env(safe-area-inset-left, 0px));
+}
+
+:global([data-phone]) .panel {
+  padding: 0 calc(var(--plugin-workspace-gutter) + env(safe-area-inset-right, 0px))
+    var(--plugin-workspace-foot)
+    calc(var(--plugin-workspace-gutter) + env(safe-area-inset-left, 0px));
+}
+
+:global([data-phone]) .pageTabs {
+  --dsh-st-h: 44px;
+}
+
+:global([data-phone]) .closeButton {
+  margin-bottom: 0;
+  margin-right: -8px;
 }
 
 @media (max-width: 640px) {

@@ -111,43 +111,47 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
           )}
         </div>
 
-        <div className={css.headerActions}>
-          <SearchField
-            className={css.searchField}
-            value={query}
-            onChange={onQueryChange}
-            onClear={() => onQueryChange("")}
-            placeholder={t("library.searchPlaceholder")}
-            clearLabel={t("library.searchClear")}
-            aria-label={t("library.searchPlaceholder")}
-          />
+        <div className={css.headerTrail}>
+          <div className={css.headerActions}>
+            <SearchField
+              className={css.searchField}
+              value={query}
+              onChange={onQueryChange}
+              onClear={() => onQueryChange("")}
+              placeholder={t("library.searchPlaceholder")}
+              clearLabel={t("library.searchClear")}
+              aria-label={t("library.searchPlaceholder")}
+            />
 
-          <ArtifactCreatePopover
-            open={createPopoverOpen}
-            onOpenChange={onCreatePopoverOpenChange}
-            creatingManual={creatingManual}
-            templatesDismissed={templatesDismissed}
-            onShowTemplates={onShowTemplates}
-            onCreateBlank={onCreateBlank}
-            onCreateDraft={onCreateDraft}
-            t={t}
-          />
+            <ArtifactCreatePopover
+              open={createPopoverOpen}
+              onOpenChange={onCreatePopoverOpenChange}
+              creatingManual={creatingManual}
+              templatesDismissed={templatesDismissed}
+              onShowTemplates={onShowTemplates}
+              onCreateBlank={onCreateBlank}
+              onCreateDraft={onCreateDraft}
+              t={t}
+            />
 
-          <Tooltip label={t("kind.trash")} side="bottom" portal>
-            <button
-              type="button"
-              className={clsx(css.iconButton, isTrash && css.iconButtonActive)}
-              aria-label={t("kind.trash")}
-              aria-pressed={isTrash}
-              data-artifacts-trash-toggle=""
-              onClick={onToggleTrash}
-            >
-              <UiIcon icon={TrashBinTrashIcon} size={16} />
-            </button>
-          </Tooltip>
+            <Tooltip label={t("kind.trash")} side="bottom" portal>
+              <button
+                type="button"
+                className={clsx(css.iconButton, isTrash && css.iconButtonActive)}
+                aria-label={t("kind.trash")}
+                aria-pressed={isTrash}
+                data-artifacts-trash-toggle=""
+                onClick={onToggleTrash}
+              >
+                <UiIcon icon={TrashBinTrashIcon} size={16} />
+              </button>
+            </Tooltip>
+          </div>
 
           {onClose !== undefined && (
-            <PanelCloseButton label={t("action.close")} onClose={onClose} />
+            <div className={css.closeSlot}>
+              <PanelCloseButton label={t("action.close")} onClose={onClose} />
+            </div>
           )}
         </div>
       </header>

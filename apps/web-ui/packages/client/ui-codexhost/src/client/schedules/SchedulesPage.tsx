@@ -512,13 +512,18 @@ export function SchedulesPage({
             <Button
               variant="tinted"
               size="sm"
+              className={css.newButton}
               disabled={state.status === "unsupported"}
               onClick={() => schedulesStore.openCreateEditor()}
             >
               <UiIcon icon={AddIcon} size={14} />
               <span>{t("page.new")}</span>
             </Button>
-            {onClose && <PanelCloseButton label={t("panel.close")} onClose={onClose} />}
+            {onClose && (
+              <div className={css.closeSlot}>
+                <PanelCloseButton label={t("panel.close")} onClose={onClose} />
+              </div>
+            )}
           </div>
         </header>
 

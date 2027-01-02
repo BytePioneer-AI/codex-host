@@ -281,6 +281,49 @@
   }
 }
 
+:global([data-phone]) .page {
+  padding-inline: calc(16px + env(safe-area-inset-left, 0px))
+    calc(16px + env(safe-area-inset-right, 0px));
+  scroll-padding-top: var(--dsh-phone-page-top);
+}
+
+:global([data-phone]) .header {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title close"
+    "subtitle subtitle"
+    "actions actions";
+  align-items: center;
+  column-gap: 12px;
+  padding-top: var(--dsh-phone-page-top);
+  padding-bottom: 0;
+}
+
+:global([data-phone]) .titleRow {
+  min-height: 44px;
+}
+
+:global([data-phone]) .title {
+  font-size: var(--dsw-font-l-20-font-size);
+  line-height: var(--dsw-font-l-20-line-height);
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-heading);
+}
+
+:global([data-phone]) .headerActions {
+  margin-top: 12px;
+  margin-left: 0;
+  max-width: 100%;
+}
+
+:global([data-phone]) .closeSlot {
+  align-self: center;
+  height: 44px;
+  gap: 4px;
+  margin-left: 0;
+  margin-right: -8px;
+}
+
 @media (pointer: coarse) {
   .promptCopyButton,
   .newButton {

@@ -887,9 +887,86 @@
 
 /* Phone: only the circular sidebar control sits on the leading edge; New Session moves to the right capsule.
    Keep --dsh-frame-leading-clearance constant on phone so opening/closing the drawer never
-   triggers a full-subtree inherited custom-property style recalc. */
+   triggers a full-subtree inherited custom-property style recalc.
+   --dsh-phone-page-top clears the top safe area, the 44px floating button row, and an 8px gap. */
 .frame[data-phone] {
   --dsh-frame-leading-clearance: calc(
     var(--dsh-mac-lights-end, 0px) + env(safe-area-inset-left, 0px) + 58px
   );
+  --dsh-phone-page-top: calc(env(safe-area-inset-top, 0px) + 52px);
+  --dsh-phone-veil-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 88%, transparent) 0%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 68%, transparent) 52%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 26%, transparent) 80%,
+    transparent 100%
+  );
+  --dsh-phone-veil-backdrop: none;
+  --dsh-phone-veil-mask: none;
+}
+
+@supports (backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px)) {
+  .frame[data-phone] {
+    --dsh-phone-veil-backdrop: var(--dsh-backdrop-override, blur(16px) saturate(140%));
+    --dsh-phone-veil-mask: linear-gradient(
+      to bottom,
+      var(--dsw-static-neutral-1000) 0%,
+      color-mix(in srgb, var(--dsw-static-neutral-1000) 94%, transparent) 50%,
+      color-mix(in srgb, var(--dsw-static-neutral-1000) 56%, transparent) 72%,
+      color-mix(in srgb, var(--dsw-static-neutral-1000) 18%, transparent) 88%,
+      transparent 100%
+    );
+  }
+
+  /* Drop backdrop-filter while the phone stage is moving with a drawer or push gesture. */
+  .frame[data-phone] .phoneStage[data-phone-stage-active] {
+    --dsh-phone-veil-backdrop: none;
+  }
+}
+
+:global(body[data-codexhost-wallpaper]) .frame[data-phone] {
+  --dsh-phone-veil-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 64%, transparent) 0%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 42%, transparent) 52%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 16%, transparent) 80%,
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .frame[data-phone],
+  :global(body[data-codexhost-wallpaper]) .frame[data-phone] {
+    --dsh-phone-veil-backdrop: none;
+    --dsh-phone-veil-mask: none;
+    --dsh-phone-veil-bg: linear-gradient(
+      180deg,
+      var(--dsw-alias-bg-base) 0%,
+      var(--dsw-alias-bg-base) 74%,
+      transparent 100%
+    );
+  }
+}
+
+/* Progressive top veil over full-page scrollers so content dissolves beneath the
+   status bar and floating menu button without overlapping the title at scrollTop 0. */
+.frame[data-phone]
+  .centerCol:has(
+    :is([data-roles-page], [data-schedules-page], [data-session-import-page], [data-plugin-panel])
+  )::before,
+.frame[data-phone]
+  .centerCol:has([data-artifacts-library]):not(:has([data-artifacts-project-book]))::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--dsh-phone-page-top);
+  z-index: 10;
+  pointer-events: none;
+  background: var(--dsh-phone-veil-bg);
+  -webkit-backdrop-filter: var(--dsh-phone-veil-backdrop);
+  backdrop-filter: var(--dsh-phone-veil-backdrop);
+  -webkit-mask-image: var(--dsh-phone-veil-mask);
+  mask-image: var(--dsh-phone-veil-mask);
 }

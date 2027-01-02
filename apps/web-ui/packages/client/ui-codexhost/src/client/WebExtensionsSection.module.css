@@ -1419,11 +1419,50 @@
 }
 
 :global([data-phone]) .page {
-  padding: 8px 0 32px;
+  padding: 0 0 32px;
 }
 
 :global([data-phone]) .page[data-has-page-tabs="true"] {
   padding-top: 12px;
+}
+
+:global([data-phone]) .heroHeader {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title close"
+    "subtitle subtitle"
+    "actions actions";
+  align-items: center;
+  column-gap: 12px;
+}
+
+:global([data-phone]) .title {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+:global([data-phone]) .heroActions {
+  margin-top: 12px;
+  margin-left: 0;
+  flex-wrap: wrap;
+}
+
+:global([data-phone]) .closeSlot {
+  align-self: center;
+  height: 44px;
+  margin-left: 0;
+  margin-right: -8px;
+}
+
+:global([data-phone]) .page[data-has-page-tabs="true"] .heroHeader {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+:global([data-phone]) .page[data-has-page-tabs="true"] .heroActions {
+  margin-top: 0;
 }
 
 :global([data-phone]) .stickyBar {

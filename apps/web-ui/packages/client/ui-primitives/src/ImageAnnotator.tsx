@@ -298,8 +298,19 @@ export default function ImageAnnotator({
 
   useEffect(() => {
     onActiveToolChange?.(tool);
+    const img = imageRef.current;
+    if (img !== null) {
+      if (tool === "view") {
+        img.style.pointerEvents = "auto";
+        img.style.touchAction = "none";
+      } else {
+        img.style.pointerEvents = "none";
+        img.style.removeProperty("touch-action");
+        img.style.removeProperty("cursor");
+      }
+    }
     updateCursorRef.current();
-  }, [onActiveToolChange, tool]);
+  }, [imageRef, onActiveToolChange, tool]);
 
   const ensureSourceSnapshot = useCallback((): ImageData | null => {
     const img = imageRef.current;
@@ -535,6 +546,12 @@ export default function ImageAnnotator({
       img.style.width = `${rect.width}px`;
       img.style.height = `${rect.height}px`;
       img.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+      if (toolRef.current === "view") {
+        img.style.pointerEvents = "auto";
+        img.style.touchAction = "none";
+      } else {
+        img.style.pointerEvents = "none";
+      }
     } else if (img !== null) {
       const rect = img.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && naturalSizeRef.current.width === 0) {
@@ -905,6 +922,9 @@ export default function ImageAnnotator({
       img.style.removeProperty("width");
       img.style.removeProperty("height");
       img.style.removeProperty("transform");
+      img.style.removeProperty("pointer-events");
+      img.style.removeProperty("touch-action");
+      img.style.removeProperty("cursor");
     };
   }, [
     cancelViewportAnim,
@@ -1115,6 +1135,8 @@ export default function ImageAnnotator({
     updateCanvasCursor,
   } = useImageAnnotatorPointer({
     canvasRef,
+    dialogRef,
+    imageRef,
     naturalSizeRef,
     viewportRef,
     viewportReadyRef,
@@ -1223,6 +1245,7 @@ export default function ImageAnnotator({
       <canvas
         ref={canvasRef}
         className={css.canvas}
+        style={tool === "view" ? { pointerEvents: "none" } : undefined}
         data-image-annotator-canvas=""
         data-tool={tool}
         data-cursor="default"

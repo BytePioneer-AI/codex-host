@@ -61,10 +61,9 @@
 }
 
 @media (max-width: 640px) {
-  .backdropAnnotatable .counter {
-    top: calc(var(--lightbox-titlebar-offset) + max(16px, env(safe-area-inset-top, 16px)) + 48px);
-    left: 50%;
-    transform: translateX(-50%);
+  /* The annotator zoom HUD drops to its own row below the counter, so the reader stage starts lower. */
+  .backdropAnnotatable {
+    scroll-padding-top: calc(var(--lightbox-titlebar-offset) + 48px);
   }
 }
 

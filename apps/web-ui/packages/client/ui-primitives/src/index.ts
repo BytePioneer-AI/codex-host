@@ -67,7 +67,32 @@ export type { TooltipSide } from "./Tooltip.tsx";
 export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
-export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export type {
+  ImageLightboxLabels,
+  ImageLightboxNavigation,
+  ImageLightboxOriginalProps,
+} from "./ImageLightbox.tsx";
+export {
+  LIGHTBOX_IMAGE_CONTEXT_ACTION_EVENT,
+  LightboxActionCancelledError,
+  LightboxImageActionError,
+  convertImageBlobToClipboardPng,
+  copyOriginalImageToClipboard,
+  decodeDataUrlToBlob,
+  downloadOriginalImage,
+  isCrossOriginHttpUrl,
+  resolveOriginalImageBlob,
+  resolveOriginalImageFileName,
+} from "./lightbox-image-actions.ts";
+export type {
+  CopyOriginalImageOptions,
+  DownloadOriginalImageOptions,
+  LightboxActionFailureKind,
+  LightboxImageContextActionDetail,
+  LightboxImageContextActionOutcome,
+  ResolveOriginalImageBlobOptions,
+  ResolvedOriginalImageBlob,
+} from "./lightbox-image-actions.ts";
 export { ImageCompareStage } from "./ImageCompareStage.tsx";
 export type {
   ImageCompareItem,

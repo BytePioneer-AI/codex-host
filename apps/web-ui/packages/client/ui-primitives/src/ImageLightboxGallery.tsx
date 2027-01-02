@@ -214,6 +214,9 @@ export function ImageLightboxGalleryProvider({
   const [session, setSession] = useState<GallerySession | null>(null);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
+  const [originalStatus, setOriginalStatus] = useState<"idle" | "loading" | "ready" | "failed">(
+    "idle",
+  );
   const [retryUrl, setRetryUrl] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -365,9 +368,9 @@ export function ImageLightboxGalleryProvider({
   }, [containerRef, openImage]);
 
   const activeEntry = session !== null ? (session.items[session.index] ?? null) : null;
-  const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
+  const ensureOriginalRef = useRef<(() => Promise<string | null>) | null>(null);
   const ensureOriginalReady = useCallback(
-    () => originalReadyPromiseRef.current ?? Promise.resolve(null),
+    () => ensureOriginalRef.current?.() ?? Promise.resolve(null),
     [],
   );
 
@@ -375,36 +378,71 @@ export function ImageLightboxGalleryProvider({
   useLayoutEffect(() => {
     setResolvedUrl(null);
     setOriginalUrl(null);
+    setOriginalStatus("idle");
     setRetryUrl(null);
     setLoadFailed(false);
-    originalReadyPromiseRef.current = null;
+    ensureOriginalRef.current = null;
     if (activeEntry === null) return;
 
     let alive = true;
     let urlLease: LightboxOriginalLease | null = null;
     let originalLease: LightboxOriginalLease | null = null;
+    let inFlightUrl: Promise<string | null> | null = null;
+    let inFlightOriginal: Promise<string | null> | null = null;
+    let resolvedLazyUrl: string | null = null;
 
-    if (activeEntry.src === "" && activeEntry.loadUrl !== undefined) {
-      void activeEntry
+    const startLazyUrlLoad = (): Promise<string | null> => {
+      if (activeEntry.loadUrl === undefined) return Promise.resolve(null);
+      if (resolvedLazyUrl !== null && resolvedLazyUrl !== "") {
+        return Promise.resolve(resolvedLazyUrl);
+      }
+      if (inFlightUrl !== null) return inFlightUrl;
+      setOriginalStatus("loading");
+      setLoadFailed(false);
+      const pending = activeEntry
         .loadUrl()
         .then((result) => {
           if (!alive) {
             if (typeof result !== "string") result.release();
-            return;
+            return null;
           }
-          if (typeof result !== "string") urlLease = result;
+          inFlightUrl = null;
+          if (typeof result !== "string") {
+            urlLease?.release();
+            urlLease = result;
+          }
           const url = typeof result === "string" ? result : result.url;
+          resolvedLazyUrl = url !== "" ? url : null;
           setResolvedUrl(url);
-          if (url === "" && !activeEntry.loadOriginal) setLoadFailed(true);
+          if (url === "" && !activeEntry.loadOriginal) {
+            setOriginalStatus("failed");
+            setLoadFailed(true);
+            return null;
+          }
+          if (!activeEntry.loadOriginal) setOriginalStatus("ready");
+          return url !== "" ? url : null;
         })
         .catch(() => {
-          if (alive && !activeEntry.loadOriginal) setLoadFailed(true);
+          inFlightUrl = null;
+          if (!alive) return null;
+          if (!activeEntry.loadOriginal) {
+            setOriginalStatus("failed");
+            setLoadFailed(true);
+          }
+          return null;
         });
-    } else if (activeEntry.src === "" && !activeEntry.loadOriginal) {
-      setLoadFailed(true);
-    }
+      inFlightUrl = pending;
+      return pending;
+    };
 
-    if (activeEntry.loadOriginal !== undefined) {
+    const startOriginalLoad = (): Promise<string | null> => {
+      if (activeEntry.loadOriginal === undefined) return Promise.resolve(null);
+      if (originalLease !== null && originalLease.url !== "") {
+        return Promise.resolve(originalLease.url);
+      }
+      if (inFlightOriginal !== null) return inFlightOriginal;
+      setOriginalStatus("loading");
+      setLoadFailed(false);
       const pendingOriginal = activeEntry
         .loadOriginal()
         .then((resolved) => {
@@ -412,24 +450,57 @@ export function ImageLightboxGalleryProvider({
             resolved.release();
             return null;
           }
+          inFlightOriginal = null;
+          if (resolved.url === "") {
+            resolved.release();
+            setOriginalUrl(null);
+            setOriginalStatus("failed");
+            setLoadFailed(true);
+            return null;
+          }
+          originalLease?.release();
           originalLease = resolved;
           setOriginalUrl(resolved.url);
-          setLoadFailed(resolved.url === "");
+          setOriginalStatus("ready");
+          setLoadFailed(false);
           return resolved.url;
         })
         .catch(() => {
+          inFlightOriginal = null;
           if (!alive) return null;
           // A usable preview still takes precedence over the error surface.
+          setOriginalStatus("failed");
           setLoadFailed(true);
           return null;
         });
-      originalReadyPromiseRef.current = pendingOriginal;
-      void pendingOriginal;
+      inFlightOriginal = pendingOriginal;
+      return pendingOriginal;
+    };
+
+    if (activeEntry.src === "" && activeEntry.loadUrl !== undefined) {
+      ensureOriginalRef.current = startLazyUrlLoad;
+      void startLazyUrlLoad();
+    } else if (activeEntry.src === "" && !activeEntry.loadOriginal) {
+      setOriginalStatus("failed");
+      setLoadFailed(true);
+    }
+
+    if (activeEntry.loadOriginal !== undefined) {
+      ensureOriginalRef.current = startOriginalLoad;
+      void startOriginalLoad();
+    } else if (activeEntry.src !== "") {
+      ensureOriginalRef.current = () => {
+        if (!alive) return Promise.resolve(null);
+        const fresh = freshImageUrl(activeEntry.src, nextImageLoad());
+        setLoadFailed(false);
+        setRetryUrl(fresh !== activeEntry.src ? fresh : null);
+        return Promise.resolve(fresh);
+      };
     }
 
     return () => {
       alive = false;
-      originalReadyPromiseRef.current = null;
+      ensureOriginalRef.current = null;
       if (urlLease !== null) {
         urlLease.release();
         urlLease = null;
@@ -528,6 +599,21 @@ export function ImageLightboxGalleryProvider({
                 counter: `${session.index + 1} / ${totalCount}`,
                 onPrevious: handlePrevious,
                 onNext: handleNext,
+              }
+            : undefined
+        }
+        original={
+          session !== null && activeEntry !== null
+            ? {
+                fileName: activeEntry.fileName ?? activeEntry.alt,
+                pending: originalStatus === "loading",
+                failed: originalStatus === "failed" || loadFailed,
+                ensureOriginalReady:
+                  activeEntry.loadOriginal !== undefined ||
+                  activeEntry.loadUrl !== undefined ||
+                  loadFailed
+                    ? ensureOriginalReady
+                    : undefined,
               }
             : undefined
         }

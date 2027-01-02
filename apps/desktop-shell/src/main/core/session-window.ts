@@ -8,7 +8,7 @@ import {
   MAX_SESSION_WINDOWS,
   SHELL_SESSION_WINDOWS_STATE_FILE,
 } from "../../shared/contracts.js";
-import { attachNativeContextMenu } from "./context-menu.js";
+import { attachNativeContextMenu, isPermittedWebImageSaveUrl } from "./context-menu.js";
 import { writeJsonAtomicSync } from "./fs-atomic.js";
 import {
   CRASH_RETRY_SENTINEL_URL,
@@ -578,6 +578,9 @@ export class SessionWindowManager {
 
     const disposeContextMenu = attachNativeContextMenu(wc, {
       getLocale: () => this.options.getLocale?.() ?? app.getLocale() ?? "en",
+      allowSaveImage: true,
+      canSaveImageUrl: (srcUrl) => isPermittedWebImageSaveUrl(entry.originUrl, srcUrl),
+      delegateLightboxImageActions: true,
     });
 
     wc.on("will-navigate", (event, navUrl) => {

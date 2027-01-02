@@ -349,6 +349,8 @@ describe("image-annotator core helpers", () => {
     expect(resolved.insert).toBe("插入输入框");
     expect(resolved.replace).toBe("替换原图");
     expect(resolved.rect).toBe(DEFAULT_IMAGE_ANNOTATOR_LABELS.rect);
+    expect(resolved.more).toBe("More tools");
+    expect(resolveImageAnnotatorLabels({ more: "更多工具" }).more).toBe("更多工具");
   });
 
   it("densifies mosaic stroke segments without leaving unpixelated gaps and keeps single-click stamps", () => {
@@ -728,8 +730,9 @@ describe("ImageLightbox inline annotation integration", () => {
       const dialog = shadowRoot.querySelector<HTMLElement>('[role="dialog"]');
       expect(dialog).not.toBeNull();
       const buttons = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button"));
-      expect(buttons.length).toBe(3);
-      // Focus the middle button inside Shadow DOM: Tab must NOT wrap back to first button.
+      // Download, Copy, Close, Previous, Next
+      expect(buttons.length).toBe(5);
+      // Focus a middle button inside Shadow DOM: Tab must NOT wrap back to first button.
       buttons[1]!.focus();
       expect(shadowRoot.activeElement).toBe(buttons[1]);
       const tabEvent = new KeyboardEvent("keydown", {
@@ -753,7 +756,7 @@ describe("ImageLightbox inline annotation integration", () => {
         document.dispatchEvent(shiftTabEvent);
       });
       expect(shiftTabEvent.defaultPrevented).toBe(true);
-      expect(shadowRoot.activeElement).toBe(buttons[2]);
+      expect(shadowRoot.activeElement).toBe(buttons[4]);
 
       // Focusing a text annotator editor inside Shadow DOM prevents mask mousedown from closing.
       const editor = document.createElement("textarea");

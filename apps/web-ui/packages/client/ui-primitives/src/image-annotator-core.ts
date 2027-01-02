@@ -128,6 +128,7 @@ export interface ImageAnnotatorLabels {
   readonly text: string;
   readonly number: string;
   readonly mosaic: string;
+  readonly more?: string;
   readonly style: string;
   readonly undo: string;
   readonly redo: string;
@@ -183,6 +184,7 @@ export const DEFAULT_IMAGE_ANNOTATOR_LABELS: ImageAnnotatorLabels = {
   text: "Text · T",
   number: "Number · N",
   mosaic: "Mosaic · M",
+  more: "More tools",
   style: "Color & stroke",
   undo: "Undo · Ctrl+Z",
   redo: "Redo · Ctrl+Y",

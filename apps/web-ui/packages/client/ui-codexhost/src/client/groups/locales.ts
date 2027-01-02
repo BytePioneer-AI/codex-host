@@ -1,6 +1,7 @@
 /** Copy for Multi-Harness Group Chat surfaces (sidebar, modal, chat page, return pill). */
 import type {
   ImageAnnotatorLabels,
+  ImageLightboxLabels,
   MarkdownLabels,
   ResponseAnnotationLabels,
   ResponseAnnotationTrayLabels,
@@ -119,6 +120,7 @@ export function groupImageAnnotatorLabels(t: TranslateNS<"codexhostGroups">): Im
     text: t("image.annotator.text"),
     number: t("image.annotator.number"),
     mosaic: t("image.annotator.mosaic"),
+    more: t("image.annotator.more"),
     style: t("image.annotator.style"),
     undo: t("image.annotator.undo"),
     redo: t("image.annotator.redo"),
@@ -153,5 +155,23 @@ export function groupImageAnnotatorLabels(t: TranslateNS<"codexhostGroups">): Im
     zoomWidthTip: t("image.annotator.zoomWidthTip"),
     zoomHudAria: t("image.annotator.zoomHudAria"),
     dimTitle: t("image.annotator.dimTitle"),
+  };
+}
+
+export function groupImageLightboxActionLabels(
+  t: TranslateNS<"codexhostGroups">,
+): Omit<ImageLightboxLabels, "dialog" | "close" | "annotator"> {
+  return {
+    download: t("image.lightbox.download"),
+    copy: t("image.lightbox.copy"),
+    preparingOriginal: t("image.lightbox.preparingOriginal"),
+    downloaded: t("image.lightbox.downloaded"),
+    copied: t("image.lightbox.copied"),
+    downloadFailed: t("image.lightbox.downloadFailed"),
+    copyFailed: t("image.lightbox.copyFailed"),
+    copyUnsupported: t("image.lightbox.copyUnsupported"),
+    corsError: t("image.lightbox.corsError"),
+    originalLoadFailed: t("image.lightbox.originalLoadFailed"),
+    retry: t("retry"),
   };
 }

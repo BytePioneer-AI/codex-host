@@ -361,12 +361,26 @@ describe("ui-primitives lazy loading boundaries", () => {
         await Promise.resolve();
       });
 
-      // Plain preview renders the image and Annotate button without fetching ImageAnnotator.
+      // Plain preview renders the image, Download/Copy, and Annotate button without fetching ImageAnnotator.
       expect(annotatorImports).toBe(0);
       expect(document.querySelector('[role="dialog"] img')).not.toBeNull();
       expect(document.querySelector('[role="toolbar"]')).toBeNull();
+      const downloadBtn = document.querySelector<HTMLButtonElement>(
+        '[data-lightbox-action="download"]',
+      );
+      const copyBtn = document.querySelector<HTMLButtonElement>('[data-lightbox-action="copy"]');
+      expect(downloadBtn).not.toBeNull();
+      expect(copyBtn).not.toBeNull();
       const trigger = document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]");
       expect(trigger?.textContent).toBe("标注");
+
+      // Using first-layer Download and Copy must NEVER trigger lazy loading of ImageAnnotator.
+      await act(async () => {
+        downloadBtn!.click();
+        copyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(annotatorImports).toBe(0);
 
       // Clicking Annotate triggers the lazy import and mounts the annotator once resolved.
       await act(async () => {

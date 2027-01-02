@@ -1,0 +1,180 @@
+/* Top-right preview actions (download, copy, inline annotate trigger) and status feedback toast. */
+
+.actionsBar {
+  position: fixed;
+  top: var(--lightbox-top-inset);
+  right: calc(max(20px, env(safe-area-inset-right, 20px)) + 46px);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-inline-size: calc(100vw - 88px);
+}
+
+.actionsBar[data-leaving="true"] {
+  animation: lightbox-actions-fade-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.actionButton {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-panel);
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.actionButton[data-busy="true"] {
+  cursor: progress;
+}
+
+/* Keep the existing annotate button inline inside the actions bar without editing ImageLightbox.module.css. */
+.actionsBar .annotateInline {
+  position: static;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  flex-shrink: 0;
+}
+
+.statusRegion {
+  position: fixed;
+  top: calc(var(--lightbox-top-inset) + 48px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  pointer-events: none;
+  max-inline-size: calc(100vw - 24px);
+}
+
+.statusRegion:empty {
+  display: none;
+}
+
+.statusRegion[data-leaving="true"] {
+  animation: lightbox-actions-fade-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.statusToast {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-inline-size: calc(100vw - 24px);
+  padding: 7px 14px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  box-shadow: var(--dsw-elevation-panel);
+  pointer-events: auto;
+  animation: lightbox-actions-toast-in var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.statusRetryBtn {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-bg-base) 34%, transparent);
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 16%, transparent);
+  color: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  .actionsBar {
+    right: calc(max(20px, env(safe-area-inset-right, 20px)) + 54px);
+    gap: 6px;
+    max-inline-size: calc(100vw - 92px);
+  }
+
+  .actionButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .statusRegion {
+    top: calc(var(--lightbox-top-inset) + 54px);
+  }
+
+  .statusRetryBtn {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .actionButton:hover:not([data-busy="true"]) {
+    background: var(--dsw-alias-interactive-bg-hover-solid);
+  }
+
+  .statusRetryBtn:hover {
+    background: color-mix(in srgb, var(--dsw-alias-bg-base) 26%, transparent);
+  }
+}
+
+.actionButton:active:not([data-busy="true"]) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.actionButton:focus-visible,
+.statusRetryBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 3px;
+}
+
+@keyframes lightbox-actions-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes lightbox-actions-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actionsBar[data-leaving="true"],
+  .statusRegion[data-leaving="true"],
+  .statusToast {
+    animation: none;
+  }
+
+  .actionButton {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .actionButton,
+  .statusToast {
+    border: 1px solid CanvasText;
+  }
+}

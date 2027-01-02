@@ -71,7 +71,11 @@ import type { MemberOrder } from "./group-members.ts";
 import { GroupQuickMentions } from "./GroupQuickMentions.tsx";
 import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
-import { groupAnnotationTrayLabels, groupImageAnnotatorLabels } from "./locales.ts";
+import {
+  groupAnnotationTrayLabels,
+  groupImageAnnotatorLabels,
+  groupImageLightboxActionLabels,
+} from "./locales.ts";
 import type { VoiceComposerActions, VoiceInsertionSpan } from "../voice-input.ts";
 import { groupVoiceKey, IDLE_VOICE_STATE, type VoiceInputLike } from "../voice-status-store.ts";
 import {
@@ -753,6 +757,7 @@ export const GroupComposer = memo(function GroupComposer({
     : (draftSnapshot.sendError ?? localError);
   const annotationTrayLabels = useMemo(() => groupAnnotationTrayLabels(t), [t]);
   const imageAnnotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
+  const imageLightboxActionLabels = useMemo(() => groupImageLightboxActionLabels(t), [t]);
   const imageAttachments = useMemo(
     () => attachments.filter((item) => item.isImage && item.previewUrl !== undefined),
     [attachments],
@@ -1913,6 +1918,7 @@ export const GroupComposer = memo(function GroupComposer({
             labels={{
               dialog: t("markdown.image.dialog"),
               close: t("markdown.image.close"),
+              ...imageLightboxActionLabels,
               annotator: imageAnnotatorLabels,
             }}
             navigation={

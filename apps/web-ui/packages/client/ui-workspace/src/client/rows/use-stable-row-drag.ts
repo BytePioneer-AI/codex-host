@@ -4,6 +4,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/clie
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RowDragProps } from "./Rows.tsx";
 import type { useSectionDrag } from "./use-section-drag.ts";
+import { useTouchSessionReorder } from "./use-touch-session-reorder.ts";
 
 export interface StableRowDragState {
   accountKey: string;
@@ -35,6 +36,7 @@ interface CachedStableRowDrag {
   readonly canDrag: boolean | undefined;
   readonly active: boolean;
   readonly marker: "before" | "after" | null;
+  readonly touchDragging: boolean;
   readonly value: RowDragProps;
 }
 
@@ -67,6 +69,7 @@ export function useStableRowDragRegistry(
   const metaRef = useRef(new Map<string, StableRowDragMeta>());
   const handlersRef = useRef(new Map<string, StableRowDragHandlers>());
   const cacheRef = useRef(new Map<string, CachedStableRowDrag>());
+  const touch = useTouchSessionReorder(context);
 
   useEffect(() => {
     for (const [key, meta] of metaRef.current) {
@@ -151,7 +154,7 @@ export function useStableRowDragRegistry(
     return handlers;
   };
 
-  return (
+  const resolve = (
     key: string,
     meta: StableRowDragMeta,
     active: boolean,
@@ -166,19 +169,25 @@ export function useStableRowDragRegistry(
     const canDrag = mode === "sectionOrProject" ? true : undefined;
     const effectiveActive = mode === "local" ? active : false;
     const effectiveMarker = mode === "local" ? marker : null;
+    const touchDragging =
+      touch.dragging &&
+      context.drag?.sessionId === meta.sessionId &&
+      context.drag.accountKey === meta.accountKey;
     const cached = cacheRef.current.get(key);
     if (
       cached !== undefined &&
       cached.mode === mode &&
       cached.canDrag === canDrag &&
       cached.active === effectiveActive &&
-      cached.marker === effectiveMarker
+      cached.marker === effectiveMarker &&
+      cached.touchDragging === touchDragging
     ) {
       return cached.value;
     }
     const handlers = getHandlers(key);
     const value: RowDragProps = {
       ...(canDrag === undefined ? {} : { canDrag }),
+      ...(touchDragging ? { touchDragging: true } : {}),
       start: handlers.start,
       active: effectiveActive,
       marker: effectiveMarker,
@@ -192,8 +201,10 @@ export function useStableRowDragRegistry(
       canDrag,
       active: effectiveActive,
       marker: effectiveMarker,
+      touchDragging,
       value,
     });
     return value;
   };
+  return { resolve, touchHandlers: touch.handlers };
 }

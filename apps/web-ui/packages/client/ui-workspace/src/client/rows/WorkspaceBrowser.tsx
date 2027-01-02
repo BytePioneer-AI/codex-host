@@ -876,17 +876,18 @@ function SessionTree({
     );
     if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder);
   };
-  const resolveSessionDragProps = useStableRowDragRegistry(
-    {
-      drag,
-      sectionDrag,
-      dropCommitted: sessionDropCommitted,
-      setDrag,
-      setProjectDrag,
-      commitDrag: commitSessionDrag,
-    },
-    list.byId,
-  );
+  const { resolve: resolveSessionDragProps, touchHandlers: sessionTouchHandlers } =
+    useStableRowDragRegistry(
+      {
+        drag,
+        sectionDrag,
+        dropCommitted: sessionDropCommitted,
+        setDrag,
+        setProjectDrag,
+        commitDrag: commitSessionDrag,
+      },
+      list.byId,
+    );
   const commitWorkspaceDrag = (
     activeDrag: WorkspaceDragState,
     over: NonNullable<WorkspaceDragState["over"]>,
@@ -1346,10 +1347,9 @@ function SessionTree({
       );
     };
     return (
-      // Group section: header and own Session rows. The inter-group breathing
-      // room is the section's own margin (WorkspaceBrowser.module.css).
       <div
         key={group.key}
+        {...(workspaceId !== undefined && !group.remote ? sessionTouchHandlers(group.key) : {})}
         data-sidebar-group={group.key}
         data-workspace-drop={workspaceMarker ?? undefined}
         style={{ "--dsh-workspace-indent": "0px" } as CSSProperties}

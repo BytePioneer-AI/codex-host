@@ -552,8 +552,11 @@ export function Menu({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const listEl = listRef.current;
-      const lw = listEl?.offsetWidth ?? 0;
-      const lh = listEl?.offsetHeight ?? 0;
+      if (listEl === null) return false;
+      const lw = listEl.offsetWidth;
+      const lh = listEl.offsetHeight;
+      // A placement without dimensions can paint on the wrong side before WebKit lays out the menu.
+      if (lw === 0 || lh === 0) return false;
 
       let x: number;
       let y: number;
@@ -565,8 +568,8 @@ export function Menu({
       } else {
         x = align === "start" ? r.left : r.right - lw;
         if (side === "bottom") {
-          const fitsBelow = lh <= 0 || r.bottom + 4 + lh <= vh - MARGIN;
-          const fitsAbove = lh > 0 && r.top - 4 - lh >= topMargin;
+          const fitsBelow = r.bottom + 4 + lh <= vh - MARGIN;
+          const fitsAbove = r.top - 4 - lh >= topMargin;
           if (!fitsBelow && fitsAbove) {
             resolvedSide = "top";
             y = r.top - lh - 4;
@@ -574,8 +577,8 @@ export function Menu({
             y = r.bottom + 4;
           }
         } else {
-          const fitsAbove = lh <= 0 || r.top - 4 - lh >= topMargin;
-          const fitsBelow = lh > 0 && r.bottom + 4 + lh <= vh - MARGIN;
+          const fitsAbove = r.top - 4 - lh >= topMargin;
+          const fitsBelow = r.bottom + 4 + lh <= vh - MARGIN;
           if (!fitsAbove && fitsBelow) {
             resolvedSide = "bottom";
             y = r.bottom + 4;
@@ -585,8 +588,8 @@ export function Menu({
         }
       }
 
-      if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
-      if (lh > 0) y = Math.min(Math.max(y, topMargin), vh - lh - MARGIN);
+      x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
+      y = Math.min(Math.max(y, topMargin), vh - lh - MARGIN);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
 
       setFixedPlacement((current) =>

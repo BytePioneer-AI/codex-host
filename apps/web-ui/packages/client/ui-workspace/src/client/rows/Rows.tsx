@@ -592,9 +592,10 @@ export function ProjectRowItem({
               if (id === "delete") actions?.delete();
             }}
             portal
-            autoFocus
+            autoFocus={!contextPoint?.height}
             listClassName={longPressCss.menu}
             getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
+            side={contextPoint?.height ? "top" : "bottom"}
             anchor={
               <button
                 ref={menuTriggerRef}
@@ -1354,12 +1355,12 @@ export const SessionNodeItem = memo(
                   }}
                 >
                   <Menu
-                    open={menuOpen}
+                    open={menuOpen && !touchLifted}
                     onClose={() => {
                       setMenuOpen(false);
                     }}
                     portal
-                    autoFocus
+                    autoFocus={!contextPoint?.height}
                     listClassName={longPressCss.menu}
                     // A long press floats the menu over the row, which also lets the
                     // same finger go on to drag; the trigger keeps the full page.
@@ -1371,6 +1372,7 @@ export const SessionNodeItem = memo(
                       </div>
                     }
                     getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
+                    side={contextPoint?.height ? "top" : "bottom"}
                     anchor={
                       <button
                         type="button"

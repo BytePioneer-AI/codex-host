@@ -932,6 +932,7 @@ describe("MenuSubmenu", () => {
       });
       const parent = wrapper.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
       await act(async () => {
+        await flushFrame();
         parent.click();
       });
       expect(list.style.left).toBe("712px");

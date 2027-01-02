@@ -59,6 +59,7 @@ export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
 export { BottomSheet } from "./BottomSheet.tsx";
 export type { BottomSheetProps } from "./BottomSheet.tsx";
+export { SHEET_EXIT_MS, SHEET_REDUCED_FADE_MS } from "./sheet-gesture.ts";
 export { Modal } from "./Modal.tsx";
 export type { ModalProps } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";

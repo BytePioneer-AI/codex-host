@@ -12,6 +12,7 @@ final class LiveActivityManager: ObservableObject {
 
     private struct SyncContext {
         let state: ForegroundNotificationState
+        let hostProfileId: UUID?
         let hostId: String
         let hostName: String
     }
@@ -119,6 +120,7 @@ final class LiveActivityManager: ObservableObject {
             syncedHostId = context.hostId
             syncForegroundState(
                 context.state,
+                hostProfileId: context.hostProfileId,
                 hostId: context.hostId,
                 hostName: context.hostName,
                 preferences: preferences
@@ -173,6 +175,7 @@ final class LiveActivityManager: ObservableObject {
 
     func syncForegroundState(
         _ state: ForegroundNotificationState,
+        hostProfileId: UUID? = nil,
         hostId: String,
         hostName: String,
         preferences: MobileNotificationPreferences
@@ -186,11 +189,13 @@ final class LiveActivityManager: ObservableObject {
         }
 
         let updatedAt = Int(Date().timeIntervalSince1970)
+        let resolvedHostName = hostName.isEmpty ? "codexhost" : hostName
+        let normalizedProfileId = hostProfileId?.uuidString
         let rawSnapshot = state.makeLiveActivitySnapshot(updatedAt: updatedAt)
         let snapshot = Self.localizeSnapshot(
             rawSnapshot,
             hideTitles: preferences.hideTitles,
-            fallbackHostName: hostName.isEmpty ? "codexhost" : hostName
+            fallbackHostName: resolvedHostName
         )
         let phase = snapshot.parsedPhase
 
@@ -207,9 +212,19 @@ final class LiveActivityManager: ObservableObject {
             return
         }
 
-        lastSyncContext = SyncContext(state: state, hostId: hostId, hostName: hostName)
+        lastSyncContext = SyncContext(
+            state: state,
+            hostProfileId: hostProfileId,
+            hostId: hostId,
+            hostName: hostName
+        )
 
-        let matchingActivity = activeActivities.first(where: { $0.attributes.hostId == hostId })
+        let matchingActivity = activeActivities.first(where: {
+            $0.attributes.hostId == hostId
+                && $0.attributes.hostProfileId == normalizedProfileId
+                && $0.attributes.hostName == resolvedHostName
+        })
+        let sameHostActivity = matchingActivity ?? activeActivities.first(where: { $0.attributes.hostId == hostId })
         let previousHostId: String?
         let previousPhase: LiveActivityPhase?
         let previousSessionId: String?
@@ -221,7 +236,7 @@ final class LiveActivityManager: ObservableObject {
             previousSessionId = lastRunningContext.sessionId
             previousRoomId = lastRunningContext.roomId
             previousRunningStartedAt = lastRunningContext.runningStartedAt
-        } else if let matchingState = matchingActivity?.content.state {
+        } else if let matchingState = sameHostActivity?.content.state {
             previousHostId = hostId
             previousPhase = LiveActivityPhase(rawOrFallback: matchingState.phase)
             previousSessionId = matchingState.sessionId
@@ -250,7 +265,8 @@ final class LiveActivityManager: ObservableObject {
 
         let dedupeKey = [
             hostId,
-            hostName,
+            normalizedProfileId ?? "",
+            resolvedHostName,
             snapshot.phase,
             snapshot.title,
             snapshot.subtitle,
@@ -326,6 +342,9 @@ final class LiveActivityManager: ObservableObject {
             lifecycleGeneration &+= 1
             let extras = activeActivities.filter { $0.id != matching.id }
             let extraHostIds = Set(extras.map { $0.attributes.hostId }).subtracting([hostId])
+            for extra in extras {
+                stopObservingActivity(id: extra.id)
+            }
             Task { [weak self] in
                 for extra in extras {
                     await extra.end(nil, dismissalPolicy: .immediate)
@@ -343,15 +362,12 @@ final class LiveActivityManager: ObservableObject {
         let replacedHostIds = Set(activeActivities.map { $0.attributes.hostId }).subtracting([hostId])
         let attributes = CodexHostLiveActivityAttributes(
             hostId: hostId,
-            hostName: hostName.isEmpty ? "codexhost" : hostName
+            hostName: resolvedHostName,
+            hostProfileId: normalizedProfileId
         )
         Task { [weak self] in
-            for existing in activeActivities {
-                await existing.end(nil, dismissalPolicy: .immediate)
-            }
             let canCreate = await MainActor.run { [weak self] () -> Bool in
                 guard let self else { return false }
-                self.clearTokensForHostsWithoutActiveActivity(replacedHostIds)
                 return self.lifecycleGeneration == generation
                     && self.areActivitiesEnabled
                     && self.lastLiveActivityEnabled
@@ -370,14 +386,41 @@ final class LiveActivityManager: ObservableObject {
                           self.lastLiveActivityEnabled else {
                         return false
                     }
+                    let replaced = activeActivities.filter { $0.id != created.id }
+                    for existing in replaced {
+                        self.stopObservingActivity(id: existing.id)
+                    }
+                    if created.pushToken == nil,
+                       replaced.contains(where: { $0.attributes.hostId == hostId }) {
+                        self.onActivityTokenChange?(hostId, "")
+                    }
                     self.observeActivity(created)
                     return true
                 }
                 if !shouldObserve {
                     await created.end(nil, dismissalPolicy: .immediate)
+                    return
+                }
+                for existing in activeActivities where existing.id != created.id {
+                    await existing.end(nil, dismissalPolicy: .immediate)
+                }
+                await MainActor.run { [weak self] in
+                    self?.clearTokensForHostsWithoutActiveActivity(replacedHostIds)
                 }
             } catch {
-                // Live Activity creation can fail if disabled or background-restricted; push-to-start covers background starts.
+                // Live Activity creation can fail if disabled or background-restricted; keep any
+                // existing activity (e.g., APNs push-to-start) intact and update it in place if it
+                // already represents the same host.
+                if let fallback = sameHostActivity {
+                    let canUpdateFallback = await MainActor.run { [weak self] () -> Bool in
+                        guard let self else { return false }
+                        return self.lifecycleGeneration == generation
+                            && self.areActivitiesEnabled
+                            && self.lastLiveActivityEnabled
+                    }
+                    guard canUpdateFallback else { return }
+                    await fallback.update(content)
+                }
             }
         }
     }
@@ -476,6 +519,12 @@ final class LiveActivityManager: ObservableObject {
         }
 
         perActivityTasks[activityId] = (hostId: hostId, token: tokenTask, state: stateTask)
+    }
+
+    private func stopObservingActivity(id: String) {
+        guard let entry = perActivityTasks.removeValue(forKey: id) else { return }
+        entry.token.cancel()
+        entry.state.cancel()
     }
 
     private func handleActivityEnded(id: String) {

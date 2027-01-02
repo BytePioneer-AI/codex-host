@@ -221,6 +221,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
     public let kind: String?
     public let hostId: String
     public let hostName: String
+    public let hostProfileId: String
     public let sessionId: String
     public let roomId: String
 
@@ -228,12 +229,14 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         kind: String? = nil,
         hostId: String = "",
         hostName: String = "",
+        hostProfileId: String = "",
         sessionId: String = "",
         roomId: String = ""
     ) {
         self.kind = Self.sanitizeOptional(kind)
         self.hostId = Self.sanitize(hostId) ?? ""
         self.hostName = Self.sanitize(hostName) ?? ""
+        self.hostProfileId = Self.sanitize(hostProfileId) ?? ""
         self.sessionId = Self.sanitize(sessionId) ?? ""
         self.roomId = Self.sanitize(roomId) ?? ""
     }
@@ -243,6 +246,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
             return nil
         }
         guard Self.isValidField(hostId),
+              Self.isValidField(hostProfileId),
               Self.isValidField(sessionId),
               Self.isValidField(roomId) else {
             return nil
@@ -250,11 +254,15 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         var components = URLComponents()
         components.scheme = Self.scheme
         components.host = Self.openHost
-        components.queryItems = [
+        var items = [
             URLQueryItem(name: "hostId", value: hostId),
             URLQueryItem(name: "sessionId", value: sessionId),
             URLQueryItem(name: "roomId", value: roomId),
         ]
+        if !hostProfileId.isEmpty {
+            items.append(URLQueryItem(name: "hostProfileId", value: hostProfileId))
+        }
+        components.queryItems = items
         return components.url
     }
 
@@ -273,6 +281,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
 
         var hostId = ""
         var hostName = ""
+        var hostProfileId = ""
         var sessionId = ""
         var roomId = ""
 
@@ -287,6 +296,8 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
                 hostId = clean
             case "hostName":
                 hostName = clean
+            case "hostProfileId":
+                hostProfileId = clean
             case "sessionId":
                 sessionId = clean
             case "roomId":
@@ -304,6 +315,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
             kind: nil,
             hostId: hostId,
             hostName: hostName,
+            hostProfileId: hostProfileId,
             sessionId: sessionId,
             roomId: roomId
         )
@@ -393,11 +405,24 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         in hosts: [HostProfile],
         activeHostID: UUID?
     ) -> UUID? {
-        _ = activeHostID
         let trimmedHostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHostId.isEmpty else {
             return nil
         }
+
+        let trimmedProfileId = hostProfileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let profileUUID = UUID(uuidString: trimmedProfileId),
+           let explicitProfile = hosts.first(where: { $0.id == profileUUID }),
+           explicitProfile.matchesNotificationHostId(trimmedHostId) {
+            return explicitProfile.id
+        }
+
+        if let activeHostID,
+           let activeProfile = hosts.first(where: { $0.id == activeHostID }),
+           activeProfile.matchesNotificationHostId(trimmedHostId) {
+            return activeProfile.id
+        }
+
         return HostProfile.findMatch(hostId: trimmedHostId, in: hosts)?.id
     }
 
@@ -721,21 +746,61 @@ public extension HostProfile {
         return id.uuidString
     }
 
+    private func notificationHostMatchRank(for trimmedHostId: String) -> Int? {
+        if let relayHostId = relayV2?.hostId.trimmingCharacters(in: .whitespacesAndNewlines),
+           !relayHostId.isEmpty,
+           relayHostId == trimmedHostId {
+            return 0
+        }
+        if let directServerId = serverHostId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !directServerId.isEmpty,
+           directServerId == trimmedHostId {
+            return 1
+        }
+        if id.uuidString.caseInsensitiveCompare(trimmedHostId) == .orderedSame {
+            return 2
+        }
+        return nil
+    }
+
+    func matchesNotificationHostId(_ hostId: String) -> Bool {
+        let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return notificationHostMatchRank(for: trimmed) != nil
+    }
+
     static func findMatch(hostId: String, in hosts: [HostProfile]) -> HostProfile? {
         let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let relayMatch = hosts.first(where: { $0.relayV2?.hostId == trimmed }) {
-            return relayMatch
-        }
-        if let serverMatch = hosts.first(where: {
-            guard let directServerId = $0.serverHostId?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !directServerId.isEmpty else {
-                return false
+
+        var best: (profile: HostProfile, rank: Int)?
+        for host in hosts {
+            guard let rank = host.notificationHostMatchRank(for: trimmed) else { continue }
+            guard let current = best else {
+                best = (host, rank)
+                continue
             }
-            return directServerId == trimmed
-        }) {
-            return serverMatch
+            if isPreferredMatch(candidate: (host, rank), over: current) {
+                best = (host, rank)
+            }
         }
-        return hosts.first(where: { $0.id.uuidString.caseInsensitiveCompare(trimmed) == .orderedSame })
+        return best?.profile
+    }
+
+    private static func isPreferredMatch(
+        candidate: (profile: HostProfile, rank: Int),
+        over current: (profile: HostProfile, rank: Int)
+    ) -> Bool {
+        switch (candidate.profile.lastOpenedAt, current.profile.lastOpenedAt) {
+        case (let lhs?, let rhs?):
+            if lhs != rhs { return lhs > rhs }
+        case (_?, nil):
+            return true
+        case (nil, _?):
+            return false
+        case (nil, nil):
+            break
+        }
+        return candidate.rank < current.rank
     }
 }

@@ -131,7 +131,23 @@ export function RemotePeerSshAuthModal({ controller, t }: Props): ReactNode {
 
   const handleCancel = (): void => {
     if (submitting) return;
-    void sendResponse({ cancel: true }, true);
+    const promptId = active.promptId;
+    const sessionId = active.sessionId;
+    setValue("");
+    setError(null);
+    // Dismiss locally before the round-trip so the sheet cannot bounce back open
+    // while the host response is still in flight. Do not touch `submitting` here:
+    // a late update would clear the flag on the next queued prompt.
+    controller.dismiss(promptId);
+    void remotePeersApi
+      .respondSshAuth({
+        promptId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        cancel: true,
+      })
+      .catch(() => {
+        // Cancel failure still leaves the prompt closed locally.
+      });
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {

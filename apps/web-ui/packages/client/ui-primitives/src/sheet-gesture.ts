@@ -170,6 +170,52 @@ export function classifySheetMove({
   return dy >= SHEET_CLAIM_THRESHOLD_PX && dy > absX * slopeRatio ? "claim" : "wait";
 }
 
+export type SheetScrollTakeoverDecision = "track" | "release" | "handoff";
+
+export interface SheetScrollTakeoverInput {
+  /** Cumulative movement from the original touch start. */
+  readonly dx: number;
+  readonly dy: number;
+  /** Movement since the previous sample, used once content is back at the top. */
+  readonly frameDx: number;
+  readonly frameDy: number;
+  /** `scrollTop` of each vertical scroller that was not at the top when the touch began. */
+  readonly scrollTops: readonly number[];
+  readonly hasHorizontalScroller: boolean;
+}
+
+/**
+ * Touch began inside scrolled content. Keep native scrolling until every tracked
+ * container is back at the top and the finger keeps moving down, then hand the
+ * gesture to the sheet. Upward or horizontal movement stays with the browser.
+ * A downward `claim` while still scrolled is `track`, not a handoff — the sheet
+ * must not jump by the distance already spent scrolling.
+ */
+export function classifyScrolledContentTakeover({
+  dx,
+  dy,
+  frameDx,
+  frameDy,
+  scrollTops,
+  hasHorizontalScroller,
+}: SheetScrollTakeoverInput): SheetScrollTakeoverDecision {
+  const atTop = scrollTops.every((top) => top <= 1);
+  if (!atTop) {
+    const decision = classifySheetMove({ dx, dy, isDirect: false, hasHorizontalScroller });
+    return decision === "cancel" ? "release" : "track";
+  }
+  const frameDecision = classifySheetMove({
+    dx: frameDx,
+    dy: frameDy,
+    isDirect: false,
+    hasHorizontalScroller,
+  });
+  if (frameDecision === "cancel") return "release";
+  // Past the top and still pulling down: caller re-anchors at this sample.
+  if (frameDy > 2) return "handoff";
+  return "track";
+}
+
 /**
  * On iOS WKWebView, preempt UIScrollView overscroll bounce as soon as early downward
  * intent is unambiguous before the full claim threshold is reached.
@@ -212,6 +258,12 @@ export interface SheetTouchStartInspection {
   readonly allowed: boolean;
   readonly isDirect: boolean;
   readonly hasHorizontalScroller: boolean;
+  /**
+   * Vertical scrollers under the finger that were not at the top. The gesture may
+   * track them and take over once they reach the top. Empty when the sheet can
+   * claim immediately.
+   */
+  readonly scrolledContainers: readonly HTMLElement[];
 }
 
 const SCROLLABLE_OVERFLOW = /^(auto|scroll|overlay)$/;
@@ -219,12 +271,14 @@ const DISALLOWED_START: SheetTouchStartInspection = {
   allowed: false,
   isDirect: false,
   hasHorizontalScroller: false,
+  scrolledContainers: [],
 };
 
 /**
  * Inspect the touch/pointer origin ONCE on gesture start (never during move) to determine
  * whether the sheet may handle the gesture directly, wait for an at-top downward pull,
- * or yield completely to inputs, sliders, canvases, scrolled containers, or custom controls.
+ * track scrolled containers until they reach the top, or yield to inputs, sliders,
+ * canvases, and custom controls.
  */
 export function inspectSheetTouchStart(
   sheetEl: HTMLElement,
@@ -233,13 +287,14 @@ export function inspectSheetTouchStart(
   if (!sheetEl.contains(origin)) return DISALLOWED_START;
 
   if (origin.closest("[data-sheet-drag-handle]") !== null) {
-    return { allowed: true, isDirect: true, hasHorizontalScroller: false };
+    return { allowed: true, isDirect: true, hasHorizontalScroller: false, scrolledContainers: [] };
   }
   if (origin.closest(PROTECTED_TARGET_SELECTOR) !== null) return DISALLOWED_START;
 
   const view = sheetEl.ownerDocument.defaultView;
   let hasVerticalScroller = false;
   let hasHorizontalScroller = false;
+  const scrolledContainers: HTMLElement[] = [];
 
   for (
     let node: Element | null = origin;
@@ -252,15 +307,20 @@ export function inspectSheetTouchStart(
     // Respect elements that own their own touch gestures (sliders, color pickers, DnD handles).
     if (style.touchAction === "none") return DISALLOWED_START;
     if (SCROLLABLE_OVERFLOW.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) {
-      if (node.scrollTop > 1) return DISALLOWED_START;
       hasVerticalScroller = true;
+      if (node.scrollTop > 1) scrolledContainers.push(node);
     }
     if (SCROLLABLE_OVERFLOW.test(style.overflowX) && node.scrollWidth > node.clientWidth + 1) {
       hasHorizontalScroller = true;
     }
   }
 
-  return { allowed: true, isDirect: !hasVerticalScroller, hasHorizontalScroller };
+  return {
+    allowed: true,
+    isDirect: !hasVerticalScroller,
+    hasHorizontalScroller,
+    scrolledContainers,
+  };
 }
 
 export function formatSheetTranslateY(y: number): string {

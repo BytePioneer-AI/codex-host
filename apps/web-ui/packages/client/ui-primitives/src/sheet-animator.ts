@@ -296,6 +296,7 @@ export function createSheetAnimator(deps: SheetAnimatorDeps): SheetAnimator {
   };
 
   const snapBack = (startY: number, velocityPxPerMs: number): void => {
+    const reduced = prefersReducedMotion();
     animateTo({
       nextPhase: "settling",
       fromY: startY,
@@ -304,7 +305,12 @@ export function createSheetAnimator(deps: SheetAnimatorDeps): SheetAnimator {
       spring: sg.SHEET_SNAP_BACK_SPRING,
       fromScrim: sg.computeSheetScrimOpacity(startY, offscreenY),
       toScrim: 1,
-      linearFallback: prefersReducedMotion(),
+      fromSheetOpacity: 1,
+      toSheetOpacity: 1,
+      // Reduced motion fades. fadeOnly omits transform keyframes; finalResting
+      // already cleared inline translate, so the sheet ends at rest without sliding.
+      fadeOnly: reduced,
+      fadeEasing: "ease-out",
       finalResting: true,
       onDone: () => {
         phase = "idle";

@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  classifyScrolledContentTakeover,
   classifySheetMove,
   computeReleaseVelocity,
   inspectSheetTouchStart,
@@ -121,6 +122,94 @@ describe("sheet-gesture", () => {
     ).toBe(false);
   });
 
+  it("hands a scrolled pull to the sheet only after content is back at the top", () => {
+    const base = { hasHorizontalScroller: false };
+    // Still scrolled: downward travel keeps tracking, upward or horizontal releases.
+    expect(
+      classifyScrolledContentTakeover({
+        ...base,
+        dx: 2,
+        dy: 40,
+        frameDx: 1,
+        frameDy: 12,
+        scrollTops: [48],
+      }),
+    ).toBe("track");
+    expect(
+      classifyScrolledContentTakeover({
+        ...base,
+        dx: 0,
+        dy: -6,
+        frameDx: 0,
+        frameDy: -6,
+        scrollTops: [48],
+      }),
+    ).toBe("release");
+    expect(
+      classifyScrolledContentTakeover({
+        ...base,
+        dx: 20,
+        dy: 4,
+        frameDx: 8,
+        frameDy: 1,
+        scrollTops: [48],
+        hasHorizontalScroller: false,
+      }),
+    ).toBe("release");
+    // One nested scroller still away from the top blocks the handoff.
+    expect(
+      classifyScrolledContentTakeover({
+        ...base,
+        dx: 0,
+        dy: 30,
+        frameDx: 0,
+        frameDy: 10,
+        scrollTops: [0, 12],
+      }),
+    ).toBe("track");
+    // At the top, continued downward movement hands off; upward returns to native scroll.
+    expect(
+      classifyScrolledContentTakeover({
+        ...base,
+        dx: 0,
+        dy: 80,
+        frameDx: 0,
+        frameDy: 6,
+        scrollTops: [0, 1],
+      }),
+    ).toBe("handoff");
+    expect(
+      classifyScrolledContentTakeover({
+        ...base,
+        dx: 0,
+        dy: 80,
+        frameDx: 0,
+        frameDy: 1,
+        scrollTops: [0],
+      }),
+    ).toBe("track");
+    expect(
+      classifyScrolledContentTakeover({
+        ...base,
+        dx: 0,
+        dy: 40,
+        frameDx: 0,
+        frameDy: -4,
+        scrollTops: [0],
+      }),
+    ).toBe("release");
+    expect(
+      classifyScrolledContentTakeover({
+        dx: 4,
+        dy: 20,
+        frameDx: 12,
+        frameDy: 4,
+        scrollTops: [0],
+        hasHorizontalScroller: true,
+      }),
+    ).toBe("release");
+  });
+
   it("inspects touch targets for handle, protected controls, and scroll containers", () => {
     const makeBox = (opts: {
       overflowY?: string;
@@ -168,6 +257,7 @@ describe("sheet-gesture", () => {
       allowed: true,
       isDirect: true,
       hasHorizontalScroller: false,
+      scrolledContainers: [],
     });
     expect(inspectSheetTouchStart(sheet, input).allowed).toBe(false);
     expect(inspectSheetTouchStart(sheet, slider).allowed).toBe(false);
@@ -177,9 +267,15 @@ describe("sheet-gesture", () => {
       allowed: true,
       isDirect: false,
       hasHorizontalScroller: true,
+      scrolledContainers: [],
     });
 
     scroller.scrollTop = 24;
-    expect(inspectSheetTouchStart(sheet, codeSpan).allowed).toBe(false);
+    expect(inspectSheetTouchStart(sheet, codeSpan)).toEqual({
+      allowed: true,
+      isDirect: false,
+      hasHorizontalScroller: true,
+      scrolledContainers: [scroller],
+    });
   });
 });

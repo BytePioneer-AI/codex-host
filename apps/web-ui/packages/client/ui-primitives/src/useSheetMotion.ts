@@ -26,9 +26,14 @@ interface ActiveGesture {
   source: "touch" | "pointer";
   startX: number;
   startPointerY: number;
+  lastClientX: number;
+  lastPointerY: number;
   baseRawY: number;
   isDirect: boolean;
   hasHorizontalScroller: boolean;
+  /** Touch began in scrolled content; take over only after those scrollers reach the top. */
+  pendingScrollTakeover: boolean;
+  scrolledContainers: readonly HTMLElement[];
   claimed: boolean;
   caughtMidFlight: boolean;
   hasDragged: boolean;
@@ -151,6 +156,7 @@ export function useSheetMotion({
       timeStamp: number,
       isDirect: boolean,
       hasHorizontalScroller: boolean,
+      scrolledContainers: readonly HTMLElement[] = [],
     ): void => {
       const pointerY = clientY - anim.vvOffsetTop;
       let caughtMidFlight = false;
@@ -180,9 +186,13 @@ export function useSheetMotion({
         source,
         startX: clientX,
         startPointerY: pointerY,
+        lastClientX: clientX,
+        lastPointerY: pointerY,
         baseRawY,
         isDirect: caughtMidFlight ? true : isDirect,
         hasHorizontalScroller: caughtMidFlight ? false : hasHorizontalScroller,
+        pendingScrollTakeover: !caughtMidFlight && scrolledContainers.length > 0,
+        scrolledContainers: caughtMidFlight ? [] : scrolledContainers,
         claimed: caughtMidFlight,
         caughtMidFlight,
         hasDragged: false,
@@ -243,6 +253,31 @@ export function useSheetMotion({
       const pointerY = clientY - anim.vvOffsetTop;
       const dx = clientX - active.startX;
       const dy = pointerY - active.startPointerY;
+
+      if (!active.claimed && active.pendingScrollTakeover) {
+        const frameDx = clientX - active.lastClientX;
+        const frameDy = pointerY - active.lastPointerY;
+        active.lastClientX = clientX;
+        active.lastPointerY = pointerY;
+        const decision = sg.classifyScrolledContentTakeover({
+          dx,
+          dy,
+          frameDx,
+          frameDy,
+          scrollTops: active.scrolledContainers.map((node) => node.scrollTop),
+          hasHorizontalScroller: active.hasHorizontalScroller,
+        });
+        if (decision === "release") return cancelGesture();
+        if (decision !== "handoff") return;
+        // Re-anchor at the finger so distance already spent scrolling does not
+        // become sheet offset. Later moves use the normal at-top claim path.
+        active.pendingScrollTakeover = false;
+        active.isDirect = false;
+        active.startX = clientX;
+        active.startPointerY = pointerY;
+        if (active.source === "touch" && event.cancelable) event.preventDefault();
+        return;
+      }
 
       if (!active.claimed) {
         const moveInput = {
@@ -383,6 +418,7 @@ export function useSheetMotion({
         event.timeStamp,
         inspection.isDirect,
         inspection.hasHorizontalScroller,
+        inspection.scrolledContainers,
       );
     };
 

@@ -111,6 +111,13 @@
   opacity: 0.35;
 }
 
+@media (pointer: coarse) {
+  .handleZone {
+    min-height: 44px;
+    padding: 10px 0;
+  }
+}
+
 .header {
   flex: none;
   min-width: 0;

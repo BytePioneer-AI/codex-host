@@ -56,8 +56,15 @@ interface ModalBaseProps {
   /**
    * Whether mask tap and mobile pull-down gesture may dismiss this modal (default `true`).
    * When `false`, pulling down on mobile applies rubber-band damping and snaps back.
+   * Mask clicks follow `maskDismissible` when that prop is set.
    */
   dismissible?: boolean;
+  /**
+   * Whether a mask click dismisses. Defaults to `dismissible`, so existing callers
+   * keep one switch for both the mask and pull-down. Set this when a mask click
+   * should still close while pull-down stays on `dismissible`.
+   */
+  maskDismissible?: boolean;
   /**
    * Enable mobile bottom-sheet slide/drag choreography on `<= 640px` viewports (default `true`).
    * Set `false` for full-viewport overlays (such as pan/zoom viewers) that do not present as a card.
@@ -88,6 +95,8 @@ export type ModalProps = ModalBaseProps &
  * header/close/body chrome); mask, card, Escape, and aria-label remain.
  * @param props.onKeyDownCapture - handle a nested dialog's keys before the document Escape listeners.
  * @param props.dismissible - allow mask click and mobile pull-down dismissal (defaults to true).
+ * Mask clicks use `maskDismissible` when that is set; pull-down always uses this flag.
+ * @param props.maskDismissible - mask-click dismissal. Defaults to `dismissible`.
  * @param props.mobileSheet - enable mobile sheet slide/drag on `<= 640px` (defaults to true).
  * @returns null when closed; otherwise the overlay tree.
  */
@@ -108,6 +117,7 @@ export function Modal({
   phoneSidebar = false,
   phoneSidebarOrigin = false,
   dismissible = true,
+  maskDismissible,
   mobileSheet = true,
 }: ModalProps) {
   const sidebar = usePhoneSidebar();
@@ -126,6 +136,7 @@ export function Modal({
 
   const desktopOpen = open && !internal;
   const isSheet = useIsMobileSheet(mobileSheet && !internal);
+  const maskCanDismiss = maskDismissible ?? dismissible;
 
   if (desktopOpen && dragDismissedRef.current) {
     dragDismissedRef.current = false;
@@ -191,7 +202,7 @@ export function Modal({
         className={css.mask}
         style={backdropBlur ? undefined : { backdropFilter: "none" }}
         aria-hidden="true"
-        onClick={leaving || !dismissible ? undefined : onClose}
+        onClick={leaving || !maskCanDismiss ? undefined : onClose}
       />
       <div
         ref={dialog}
@@ -213,11 +224,9 @@ export function Modal({
           </div>
         )}
         {headless ? (
-          isSheet ? (
-            <div className={css.headlessBody}>{children}</div>
-          ) : (
-            children
-          )
+          <div className={css.headlessBody} data-sheet={isSheet ? "true" : undefined}>
+            {children}
+          </div>
         ) : (
           <>
             <div className={css.header}>

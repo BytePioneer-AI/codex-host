@@ -678,7 +678,8 @@ it("serves authorized variants and originals through Hub and Peer with compatibl
   assert.equal(peerReplies.length, replyCount);
   activePeer = { ...validPeer, record: { ...validPeer.record, token: "expired-test-credential" } };
   const revoked = await get(thumb(remoteSession), condition);
-  assert.equal(revoked.status, 500);
+  assert.equal(revoked.status, 401);
+  assert.equal(revoked.headers.get("etag"), null);
   assert.equal(revoked.headers.get(IMAGE_PREVIEW_HEADER), null);
   assert.equal(revoked.headers.get("cache-control"), "private, no-store");
   const { error } = await revoked.json();

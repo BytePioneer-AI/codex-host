@@ -158,12 +158,15 @@ export function uploadErrorDetails(error: unknown) {
 /** Parse an optional `{ error: string | { message: string; code?: number } }` JSON error body. */
 export function parsePeerErrorPayload(
   payload: unknown,
-): { message: string; code?: number } | undefined {
+): { message: string; code?: number | string } | undefined {
   if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
   const err = payload.error;
   if (typeof err === "string") return { message: err };
   if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
-    const code = "code" in err && typeof err.code === "number" ? err.code : undefined;
+    const code =
+      "code" in err && (typeof err.code === "number" || typeof err.code === "string")
+        ? err.code
+        : undefined;
     return {
       message: err.message,
       ...(code === undefined ? {} : { code }),

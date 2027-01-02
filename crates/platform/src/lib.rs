@@ -16,6 +16,11 @@ pub use autostart::{
     AutostartCommand, AutostartStatus, autostart_status, disable_autostart, enable_autostart,
     refresh_autostart,
 };
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod computer_files;
+#[allow(unsafe_code)]
+mod computer_move;
 mod desktop_launch;
 mod desktop_screenshot;
 mod file_applications;
@@ -25,6 +30,7 @@ mod windows_command_line;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_file_applications;
+pub use computer_move::computer_files;
 pub use desktop_screenshot::{
     DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
     MAX_DESKTOP_SCREENSHOT_BYTES, check_desktop_screenshot_dimensions, normalize_display_name,

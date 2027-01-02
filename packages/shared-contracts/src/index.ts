@@ -25,6 +25,7 @@ export * from "./skill-reference.js";
 export * from "./web-access-tokens.js";
 export * from "./delegation-read.js";
 export * from "./peer-delegation.js";
+export * from "./peer-computer.js";
 export * from "./credential-imports.js";
 export * from "./harness-auth.js";
 export * from "./harness-display-settings.js";
@@ -678,6 +679,10 @@ export { packageMetadata, workspaceContractVersionSchema } from "./workspace-con
 export {
   DELEGATION_MENTION_PATH_PREFIX,
   REMOTE_DELEGATION_MENTION_PATH_PREFIX,
+  COMPUTER_USE_MENTION_PATH_PREFIX,
+  HOST_MENTION_PATH_PREFIXES,
+  computerUseMentionPath,
+  computerUseMentionInstruction,
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
   EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
   delegationMentionPath,

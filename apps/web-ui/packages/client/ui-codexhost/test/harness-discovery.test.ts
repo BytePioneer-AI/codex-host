@@ -1345,7 +1345,16 @@ it("drills from Remote Hosts through Agent, Model, and Thinking without leaking 
         result: {
           ok: true,
           value: {
-            hosts: [{ hostId: "remote-peer:peer-studio", name: "Mac Studio", isLocal: false }],
+            hosts: [
+              { hostId: "remote-peer:peer-studio", name: "Mac Studio", isLocal: false },
+              {
+                hostId: "remote-peer:screen",
+                name: "Screen",
+                isLocal: false,
+                delegation: false,
+                computerUse: true,
+              },
+            ],
           },
         },
       });
@@ -1417,7 +1426,23 @@ it("drills from Remote Hosts through Agent, Model, and Thinking without leaking 
   });
 
   const hosts = await remote.candidates(session, req());
-  expect(hosts.map((item) => item.value)).toEqual(["host:remote-peer:peer-studio"]);
+  expect(hosts.map((item) => item.value)).toEqual([
+    "host:remote-peer:peer-studio",
+    "host:remote-peer:screen",
+  ]);
+  expect(
+    remote.onPick({
+      trigger: "@",
+      candidate: hosts[1]!,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "pick",
+      span: { start: 0, end: 1, draftRev: 1 },
+    }),
+  ).toBe("refresh");
+  const controls = await remote.candidates(session, req("", true));
+  expect(controls.map((item) => item.value)).toEqual(["computer:remote-peer:screen"]);
 
   expect(
     remote.onPick({

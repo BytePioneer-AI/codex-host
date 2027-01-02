@@ -13,6 +13,7 @@ pub(crate) fn is_delegation_cli_command(command: &str) -> bool {
             | "browser"
             | "ui"
             | "artifact"
+            | "computer"
     )
 }
 
@@ -23,6 +24,28 @@ mod tests {
 
     use super::is_delegation_cli_command;
     use crate::USAGE;
+
+    #[test]
+    fn computer_calls_receive_the_native_launcher_path() {
+        let launcher = std::env::current_exe().unwrap();
+        let args: [String; 3] = ["computer".into(), "call".into(), "get_desktop_state".into()];
+        assert!(is_delegation_cli_command(&args[0]));
+        let command = crate::delegation_cli_command(
+            Path::new("node"),
+            Path::new("host-runtime.js"),
+            &launcher,
+            &args,
+        );
+        let env = command
+            .get_envs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for name in [
+            crate::CODEXHOST_CLI_PATH_ENV,
+            crate::LAUNCHER_EXECUTABLE_ENV,
+        ] {
+            assert_eq!(env[OsStr::new(name)], Some(launcher.as_os_str()));
+        }
+    }
 
     #[test]
     fn schedule_dispatches_to_delegation_cli() {
@@ -99,12 +122,13 @@ mod tests {
             ];
             expected.extend(args);
             assert_eq!(forwarded, expected);
+            let launcher = Some(OsStr::new("/opt/codexhost/codexhost"));
             assert_eq!(
                 command.get_envs().collect::<Vec<_>>(),
-                vec![(
-                    OsStr::new(crate::CODEXHOST_CLI_PATH_ENV),
-                    Some(OsStr::new("/opt/codexhost/codexhost"))
-                )]
+                vec![
+                    (OsStr::new(crate::CODEXHOST_CLI_PATH_ENV), launcher),
+                    (OsStr::new(crate::LAUNCHER_EXECUTABLE_ENV), launcher)
+                ]
             );
         }
     }

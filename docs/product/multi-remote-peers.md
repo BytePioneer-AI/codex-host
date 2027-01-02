@@ -1,5 +1,11 @@
 # 多远端主机聚合（Peer Hub）
 
+## 跨主机电脑控制
+
+Peer 聚合包含两种不同的跨主机模式。Agent 委派会在目标主机创建远端 Agent 或 Thread，并继续遵守委派归属、工作区和防循环规则。跨主机电脑控制由当前 Thread 的 Agent 直接调用已配对电脑，不创建远端 Agent 或 Thread，也不要求目标电脑配置模型。
+
+普通 Peer 配对与 Agent 委派各自沿用既有授权，配对本身不授予电脑控制权。
+
 `codexhost web` 支持在同一个 Web / 桌面壳界面内连接并聚合多台运行 `codexhost web` 的远端主机（Peer），让用户在一个统一侧栏与新建会话入口中查看、发起和续跑多台机器上的会话，无需在浏览器标签页之间切换，也不依赖官方 Codex Desktop 的 SSH 连接。
 
 ## 架构与命名空间
@@ -30,6 +36,7 @@
 - `GET | HEAD /api/peer/v1/workspace-files/download?threadId=...&path=...`：经同一受限文件描述符访问层流式传输原文件（不受 `readBytes` 32 MiB 限制），客户端断开时立即关闭文件句柄。
 - `POST /api/peer/v1/git/rpc`：只读远端 Git 白名单端点（`manifest.capabilities.gitReadonly: 1`），仅放行 `codexhost/git/repos`、`status`、`branches`、`log`、`commitFiles` 与 `diff` 6 个只读查询；所有写操作、任意路径与跨跳远端 `sessionId` 一律拒绝。仓库列表自动过滤手动登记的外部本机仓库（仅限当前已授权会话工作区发现的仓库、子仓库与关联 worktree），工作区 Diff 拒绝符号链接越界，限制请求体（64 KiB）、分页（`limit <= 200`、`skip <= 100000`）与响应体积（4 MiB，超大 Diff 降级为 `tooLarge: true`），并强制返回 `canWrite: false` 与 `removable: false`。Hub 侧 `RemoteGitReadonly` 独立声明 SSH 与 Remote Peer 能力门控，按 `sessionId` 路由并绝不回落本机仓库，明确区分远端离线（`git/remote-offline`）、权限不足（`git/permission-denied`）、连接不支持（`git/remote-unsupported`）与非仓库目录（`branches`/`log`/`commitFiles`/`diff` 返回 `git/not-repo` 错误码，`repos`/`status` 返回成功并在 `reason` 中标明 `not-repo`）。
 - `POST /api/peer/v1/delegation`：跨机委派白名单端点，仅接受 `read`、`send`、`cancel`、`answer`、`start`、`threadList`、`harnessList`、`harnessInspect` 及 `hopCount === 1` 请求，支持在远端本地创建 `--worktree` / `--base` 并结合 `requestId` 持久幂等与 worktree 归属核验；可通过 `CODEXHOST_DISABLE_PEER_DELEGATION=1` 关闭；`/api/ch/v1/rpc` 拒绝直接调用内部 `codexhost/peer/delegation` 方法。
+- `POST /api/peer/v1/computer`：跨主机电脑控制端点（`manifest.capabilities.computerUse: 1`，仅在本机所有者开启后声明），见下文「跨主机电脑控制」。
 - `GET | POST /api/peer/v1/update`：受 Peer Token 鉴权与同源校验保护的远端自更新端点，严格委托本机 Host Runtime 的 `codexhost/update/status`、`codexhost/update/check` 与 `codexhost/update/start`（不接受任意命令、URL 或包名，仅接受可选 `confirmRunningTasks` 布尔值，对运行中任务返回 `409 running-tasks` 要求二次确认，并发启动幂等返回 `in-progress` 或 `409 busy`，不支持自更新的安装形态返回 `422 unsupported`）。
 - `WS /api/peer/v1/port-forward`：受控回环 TCP 转发端点（`manifest.capabilities.portForward: 1`），复用既有 Bearer Token 认证与同源校验；`host` 仅允许 `127.0.0.1`、`::1` 或 `localhost`（不走任意 DNS，`localhost` 固定按 `127.0.0.1` → `::1` 顺序尝试回环连接），`port` 拒绝远端 CodexHost 自身服务与内部运行时/桥接端口，并对单 Peer 并发连接数、握手/空闲超时、TCP 半关闭与发送缓冲背压进行约束。
 - `WS /api/peer/v1/sidebar-browser`：受控远端侧边栏浏览器画面流端点（`manifest.capabilities.sidebarBrowser: 1`），强制 Bearer Token 鉴权（`--no-auth` 模式拒绝升级）与同源校验，单跳拒绝嵌套 `session` 路由参数；按调用方凭据哈希隔离标签页键防止越权访问对端本机或其他 Hub 的浏览器标签，并施加单 Peer 与全局并发上限与心跳探测；可通过 `CODEXHOST_DISABLE_PEER_SIDEBAR_BROWSER=1` 关闭。Hub 侧对手机、远端 Web、中继连接及目标 Peer 内网地址访问按会话归属通过既有 `openPeerWebSocket`（复用直连、SSH 隧道与 Relay v2）将 `/api/sidebar-browser?tab=...&session=...` 中继至目标 Peer 的无头浏览器，阻断跨机 WebRTC 直连绑定，界面显式标识目标运行主机并在 Peer 离线、禁用、旧版不支持、断连或非 Peer 远程会话时返回结构化提示（绝不静默回退至 Hub 本机浏览器），切会话卸载或 Peer 状态/凭据变化时立即释放旧连接。
@@ -41,6 +48,18 @@
 - **跨机发现与操作范围**：本机 CLI（`codexhost host list` 以及各委派与 Thread 命令的 `--host remote-peer:<peerId>` / `thread://<id>?hostId=...`）、控制 HTTP 路由与 MCP（`host_list` 与各 Thread 工具）支持对已声明 `capabilities.delegation: 1` 的 Peer 执行跨机发现（摘要含可选 `nodeId`）、读取、发送（含 `steer`/`interrupt` 与 `--watch true`）、取消、答题、发起委派（远端本地 worktree，受管会话默认自动监听，可用 `--watch false` 关闭）、跨机监听（`thread watch` / `thread watches` 与外部客户端事件）与受总期限约束的分段轮询 `wait`。跨机 watch 由发起方 Host 持有状态机与持久化，经发起方 `web-server` 消费 Peer 实时事件流触发本机 `codexhost/peer/watch-nudge` 近实时唤醒，并配合低频轮询兜底（无需改动远端 Peer 协议）；通知链接与外部事件均携带 `hostId`（Web 通知卡片直达对应远端会话）。所有返回链接与提示均保留 `hostId`；远端失败绝不回退本机，且不向远端转发 `callerThreadId`。
 - **跨节点 `@` 引用视角翻译**：Hub 发往 `remote-peer:*` 的用户消息（含首轮草稿、续聊、排队/插话与带附件消息）及经桥接转发的跨机委派 `start` / `send` 正文，在发出前将 `thread://<id>?hostId=...` 翻译为目标 Peer 视角——指向目标节点自身（按 `targetHostId` 或相同 `nodeId`）的链接改写为 `hostId=local`，指向 Hub 本机或第三台互配节点的链接依据目标 Peer 的 `manifest.peerNodes` 改写为对方侧的 `remote-peer:<id>`；Codex Desktop 远程连接及未互配节点保持原样。Peer 会话历史回显到 Hub 时，仅对能经 `peerNodes` 无歧义映射回 Hub 已知节点的 `remote-peer:*` 链接执行反向还原，`hostId=local` 保持原样以避免误伤未互配场景。
 - **一跳防环路与边界**：在同 OS 用户（同 UID）信任边界内，远端 Peer 委派创建的 Thread 及其本机后代严格限制为 1 跳（外部 Harness 使用每 Thread HMAC 绑定令牌；原生 Codex 使用仅限活跃原生 Thread 的共享令牌并配合持久化祖先链，祖先查询异常或超深时 fail-closed 拒绝），跨机 `watch` 同样受 1-hop 鉴权约束。跨机 `watch` 的 `--notify` 目标严格限定为发起方本机 Thread 或本机外部客户端，拒绝跨机 `--notify`；跨机 `mailbox`、`export`、`file` 及非 `remote-peer:*`（如 `remote-ssh*` / `remote-control:*`）的跨机 `watch` 均明确拒绝；`/api/ch/v1/rpc` 拦截外部调用内部 `codexhost/peer/watch-nudge` 方法（返回 `403`）；Codex Desktop 的 `remote-ssh*` / `remote-control:*` 主机保持原有只读 `thread read` 兼容。
+
+### 跨主机电脑控制
+
+- **设备身份与迁移**：Web 服务为本机保存 Ed25519 身份。首次在被控端执行 `codexhost computer enable --peer <名称或 remote-peer:id> --gui`，在控制端运行 `codexhost computer identity` 独立核对指纹，一致后在原命令附加 `--confirm-fingerprint <SHA256>`。换钥需重新核对。旧授权升级后暂停，需逐台重新确认。其余设备的授权独立保存。`local-status` 显示授权，`revoke --peer <目标>` 撤销单台，`disable` 清空全部。撤权会取消等待中及执行中的任务，已提交给操作系统的动作无法回滚。
+- **剪贴板**：`--full` 包含 GUI、终端和文件。剪贴板工具默认关闭，需在 GUI 授权中显式加 `--clipboard`。暂不开放复合动作 `run_steps`。
+- **文件与终端边界**：`--files` 默认记录授权当时的本机工作区目录快照，新增工作区需重新授权。指定 `--allow-root` 时仅开放指定目录，合并工作区需加 `--include-workspaces`。**终端命令以当前系统用户身份运行，文件根目录无法限制终端权限。**
+- **驱动分发**：Windows 可使用随包附带的 Cua Driver 0.89.0 或通过 `--driver-path` 指定已有驱动。macOS 优先复用官方签名的同版本 `/Applications/CuaDriver.app`。Apple Silicon 缺失时首次 GUI 工具请求可自动下载、校验 SHA-256 和官方签名后安装，需要目录写权限。已有不兼容应用会保留。录屏和辅助功能由用户授权给 CuaDriver.app。状态查询只探测版本。
+- **调用限制**。仅接受单跳、非项目凭据、指定目标、时间窗 ±60 秒且 nonce 未使用的签名请求。请求 JSON 最多 256 KiB。CLI 默认超时 90 秒，上限 120 秒。配置变化通知触发撤权复查，250 毫秒轮询兜底。切换控制设备后需重新观察桌面或窗口。
+- **控制端**。运行 `codexhost computer status --host remote-peer:<id>` 查看自己的权限及可用 Shell。`driverReady` 表示版本探测成功，系统授权以实际调用为准。CLI 的 `status|tools|call|exec|files` 对应 MCP 的 `computer_status`、`computer_tools`、`computer_call`、`computer_exec`、`computer_files`。截图写到控制端用户私有临时目录，下次保存时清理带本程序标记且超过 24 小时的图片。
+- **命令与文件**。检查 `succeeded`、`exitCode`、`timedOut` 与 `truncated`。命令输出合计最多 1 MiB。写入使用 `--text` 或 `--data`（标准 Base64）二选一。单次读取原始数据上限 128 KiB，文本选行最多扫描 8 MiB。列目录最多 256 项。移动拒绝覆盖，删除非空目录需显式 `--recursive`。
+- **配置与故障**。本机管理命令按 `--data`、`CODEXHOST_WEB_DATA`、默认数据目录下的 web 子目录依次选取配置。旧端 `unsupported` 需升级；`disabled` 检查开关，`unauthorizedPeer` 核对指纹，`offline` 检查连接，`driverFailed` 检查驱动。
+- **在会话中使用**：输入框「+」或 `@` 菜单的「远程主机 › <主机>」下，当会话位于本机且签名状态查询确认当前设备有任一授权能力 时显示「控制 <主机> 的电脑」，选中后插入 `subagent://codexhost-computer/<hostId>` 标签。发送前 Host 把标签改写为 `[codexhost computer use]` 说明，要求当前 Agent 通过 `CODEXHOST_CLI_PATH` 自己调用 `codexhost computer`，不委派给其他 Agent；只含该标签的消息不附带委派 Skill。历史显示与编辑时把说明还原为标签。
 
 ### Hub 侧附件、工作区文件代理与安全边界
 

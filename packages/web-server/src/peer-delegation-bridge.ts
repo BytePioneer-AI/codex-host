@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import * as c from "@codexhost/shared-contracts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
+import type { PeerComputerService } from "./peer-computer-http.ts";
+import { handlePeerComputerBridgeRequest } from "./peer-computer-client.ts";
 import {
   handlePeerGroupMemberBridgeRequest,
   type PeerGroupMemberBridgeDeps,
@@ -23,6 +25,8 @@ export interface PeerDelegationBridge {
 }
 
 export interface PeerDelegationBridgeOptions {
+  computer?: PeerComputerService;
+  computerRoots?: () => string[];
   peerManager: Pick<PeerHostManager, "client" | "delegationHosts"> &
     Partial<Pick<PeerHostManager, "peerTokens" | "nodeIdForHostId" | "peerHost">>;
   peerAttachments?: PeerGroupMemberBridgeDeps["peerAttachments"];
@@ -299,6 +303,8 @@ export async function startPeerDelegationBridge(
         request.method !== "POST" ||
         (pathname !== BRIDGE_ROUTE &&
           pathname !== c.PEER_GROUP_MEMBER_BRIDGE_ROUTE &&
+          pathname !== c.PEER_COMPUTER_OWNER_ROUTE &&
+          pathname !== c.PEER_COMPUTER_BRIDGE_ROUTE &&
           pathname !== c.SIDEBAR_BROWSER_BRIDGE_ROUTE)
       ) {
         sendJson(response, 404, {
@@ -330,6 +336,46 @@ export async function startPeerDelegationBridge(
         response.once("close", () => abort.abort());
         if (!response.destroyed)
           sendJson(response, 200, await options.forwardBrowser(parsed.data, abort.signal));
+        return;
+      }
+      if (pathname === c.PEER_COMPUTER_OWNER_ROUTE) {
+        const host = c.remotePeerHostIdSchema.safeParse(
+          (parsedJson as { hostId?: unknown } | null)?.hostId,
+        );
+        const info = await options.computer?.ownerInfo(
+          host.success ? host.data : undefined,
+          options.computerRoots?.() ?? [],
+        );
+        sendJson(response, info ? 200 : 503, info ?? {});
+        return;
+      }
+      if (pathname === c.PEER_COMPUTER_BRIDGE_ROUTE) {
+        if (Buffer.byteLength(rawBody) > c.PEER_COMPUTER_BODY_BYTES) {
+          sendJson(response, 413, {
+            ok: false,
+            error: { code: "requestTooLarge", message: "Computer request exceeds 256 KiB" },
+          });
+          return;
+        }
+        const computerReq = c.peerComputerBridgeRequestSchema.safeParse(parsedJson);
+        if (!computerReq.success) {
+          sendJson(response, 400, {
+            ok: false,
+            error: { code: "invalidRequest", message: "Invalid peer computer bridge request" },
+          });
+          return;
+        }
+        const abort = new AbortController();
+        response.once("close", () => {
+          if (!response.writableEnded) abort.abort();
+        });
+        const reply = await handlePeerComputerBridgeRequest(
+          computerReq.data,
+          options.peerManager,
+          abort.signal,
+          (await options.computer?.identity())?.key,
+        );
+        sendJson(response, 200, reply);
         return;
       }
       if (pathname === c.PEER_GROUP_MEMBER_BRIDGE_ROUTE) {

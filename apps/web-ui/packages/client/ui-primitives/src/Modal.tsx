@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { KeyboardEventHandler, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
@@ -77,6 +77,12 @@ export function Modal({
     phoneOrigin.current = phoneSidebar && (sidebar?.open === true || phoneSidebarOrigin);
   wasOpen.current = open;
   const internal = phoneOrigin.current && sidebar !== null;
+  const openRef = useRef(open);
+  openRef.current = open;
+  // Mount PhoneSidebarView only while open or exiting so closed modals carry zero hook/effect overhead.
+  const [phoneViewMounted, setPhoneViewMounted] = useState(false);
+  if (internal && open && !phoneViewMounted) setPhoneViewMounted(true);
+  if (!internal && phoneViewMounted) setPhoneViewMounted(false);
   const dialog = useRef<HTMLDivElement>(null);
   const desktopOpen = open && !internal;
   const { mounted, leaving } = usePresenceExit(desktopOpen, MODAL_EXIT_MS);
@@ -84,11 +90,15 @@ export function Modal({
   useModalLayer(dialog, desktopOpen, onClose);
 
   if (internal) {
-    if (!open) return null;
+    if (!open && !phoneViewMounted) return null;
     return (
       <PhoneSidebarView
+        open={open}
         title={title}
         onBack={onClose}
+        onExitComplete={() => {
+          if (!openRef.current) setPhoneViewMounted(false);
+        }}
         className={className}
         onKeyDownCapture={onKeyDownCapture}
       >

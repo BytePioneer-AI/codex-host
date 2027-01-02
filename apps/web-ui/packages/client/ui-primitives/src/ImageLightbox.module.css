@@ -1,6 +1,13 @@
 .backdrop {
   --lightbox-titlebar-offset: var(--dsh-windows-titlebar-height, 0px);
-  --lightbox-max-height: calc(100vh - 80px - var(--lightbox-titlebar-offset));
+  --lightbox-safe-top: env(safe-area-inset-top, 0px);
+  --lightbox-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --lightbox-safe-left: env(safe-area-inset-left, 0px);
+  --lightbox-safe-right: env(safe-area-inset-right, 0px);
+  --lightbox-max-height: calc(
+    100dvh - 80px - var(--lightbox-titlebar-offset) - var(--lightbox-safe-top) -
+      var(--lightbox-safe-bottom)
+  );
   --lightbox-top-inset: calc(
     var(--lightbox-titlebar-offset) + max(20px, env(safe-area-inset-top, 20px))
   );
@@ -9,7 +16,9 @@
   z-index: 1020;
   display: grid;
   place-items: center;
-  padding: calc(40px + var(--lightbox-titlebar-offset)) 40px 40px;
+  padding: calc(40px + var(--lightbox-titlebar-offset) + var(--lightbox-safe-top))
+    calc(40px + var(--lightbox-safe-right)) calc(40px + var(--lightbox-safe-bottom))
+    calc(40px + var(--lightbox-safe-left));
   overflow: hidden;
   touch-action: none;
 }
@@ -27,7 +36,8 @@
 
 .backdropAnnotatable .image {
   max-height: calc(
-    100vh - var(--dsh-annotator-clearance, 92px) - 52px - var(--lightbox-titlebar-offset)
+    100dvh - var(--dsh-annotator-clearance, 92px) - 52px - var(--lightbox-titlebar-offset) -
+      var(--lightbox-safe-top) - var(--lightbox-safe-bottom)
   );
   user-select: none;
   -webkit-user-drag: none;
@@ -74,7 +84,8 @@
   inset: 0;
   background: var(--dsw-alias-bg-mask-photo);
   backdrop-filter: var(--dsw-mask-blur);
-  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  /* `backwards` only: `both` would keep opacity at 1 and override a dismiss drag. */
+  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
 .backdrop[data-leaving="true"] .mask {
@@ -158,6 +169,28 @@
   animation: lightbox-zoom-out 160ms var(--dsw-ease-in) both;
 }
 
+/* Swipe-dismiss already ran its WAAPI throw-out; keep hidden during presence exit. */
+.backdrop[data-swipe-dismissed="true"] .mask,
+.backdrop[data-swipe-dismissed="true"] .frame,
+.backdrop[data-swipe-dismissed="true"] .image,
+.backdrop[data-swipe-dismissed="true"] .close,
+.backdrop[data-swipe-dismissed="true"] .annotateButton,
+.backdrop[data-swipe-dismissed="true"] .navButton,
+.backdrop[data-swipe-dismissed="true"] .counter {
+  animation: none;
+  opacity: 0;
+}
+
+/* Fade floating chrome out softly while dragging the image vertically to dismiss. */
+.backdrop[data-dismissing="true"] .close,
+.backdrop[data-dismissing="true"] .annotateButton,
+.backdrop[data-dismissing="true"] .navButton,
+.backdrop[data-dismissing="true"] .counter {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
 .close,
 .navButton {
   position: fixed;
@@ -182,13 +215,13 @@
 
 .close {
   top: var(--lightbox-top-inset);
-  right: 20px;
+  right: calc(20px + var(--lightbox-safe-right));
 }
 
 .annotateButton {
   position: fixed;
   top: var(--lightbox-top-inset);
-  right: 66px;
+  right: calc(66px + var(--lightbox-safe-right));
   z-index: 6;
   display: inline-flex;
   align-items: center;
@@ -220,11 +253,11 @@
 }
 
 .navPrev {
-  left: 20px;
+  left: calc(20px + var(--lightbox-safe-left));
 }
 
 .navNext {
-  right: 20px;
+  right: calc(20px + var(--lightbox-safe-right));
 }
 
 .counter {
@@ -265,7 +298,7 @@
   }
 
   .annotateButton {
-    right: 74px;
+    right: calc(74px + var(--lightbox-safe-right));
     min-height: 44px;
     padding: 0 14px;
   }

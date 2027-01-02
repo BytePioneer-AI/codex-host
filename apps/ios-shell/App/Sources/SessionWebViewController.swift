@@ -961,6 +961,9 @@ final class SessionWebViewController: UIViewController {
         sessionStatus = .connecting
         coverActive = true
         hideHeaderChromeImmediately()
+        coverView.layer.removeAllAnimations()
+        coverView.alpha = 1
+        coverView.isUserInteractionEnabled = true
         coverView.isHidden = false
         coverSpinner.startAnimating()
         coverTitleLabel.text = title
@@ -981,6 +984,9 @@ final class SessionWebViewController: UIViewController {
         hideHeaderChromeImmediately()
         fallbackPillTask?.cancel()
         fallbackPillButton.isHidden = true
+        coverView.layer.removeAllAnimations()
+        coverView.alpha = 1
+        coverView.isUserInteractionEnabled = true
         coverView.isHidden = false
         coverSpinner.stopAnimating()
         coverTitleLabel.text = title
@@ -1003,6 +1009,9 @@ final class SessionWebViewController: UIViewController {
         teardownWebView()
         fallbackPillTask?.cancel()
         fallbackPillButton.isHidden = true
+        coverView.layer.removeAllAnimations()
+        coverView.alpha = 1
+        coverView.isUserInteractionEnabled = true
         coverView.isHidden = false
         coverSpinner.stopAnimating()
         coverTitleLabel.text = currentHostName.isEmpty ? L10n.Session.revokedTitle : currentHostName
@@ -1017,8 +1026,32 @@ final class SessionWebViewController: UIViewController {
     private func revealWebView() {
         coverActive = false
         coverSpinner.stopAnimating()
-        coverView.isHidden = true
+        let hadVisibleCover = !coverView.isHidden && coverView.alpha > 0.01
+        webView?.layer.removeAllAnimations()
         webView?.isHidden = false
+        webView?.alpha = 1
+        coverView.layer.removeAllAnimations()
+        coverView.isUserInteractionEnabled = false
+        if hadVisibleCover {
+            let duration: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0.08 : 0.20
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+            ) { [weak self] in
+                guard let self, !self.coverActive else { return }
+                self.coverView.alpha = 0
+            } completion: { [weak self] _ in
+                guard let self, !self.coverActive else { return }
+                self.coverView.isHidden = true
+                self.coverView.alpha = 1
+                self.coverView.isUserInteractionEnabled = true
+            }
+        } else {
+            coverView.isHidden = true
+            coverView.alpha = 1
+            coverView.isUserInteractionEnabled = true
+        }
         scheduleFallbackPillIfUnmounted()
     }
 

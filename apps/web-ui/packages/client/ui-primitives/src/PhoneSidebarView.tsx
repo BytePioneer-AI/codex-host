@@ -6,12 +6,18 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
   type MutableRefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { IconChevronLeftOutlineRegular } from "./icons/index.tsx";
+import {
+  createSidebarViewMotion,
+  type SidebarExitHandoff,
+  type SidebarViewMotionController,
+} from "./phone-sidebar-view-motion.ts";
 import { useModalLayer } from "./useModalLayer.ts";
 import css from "./PhoneSidebarView.module.css";
 
@@ -83,16 +89,21 @@ export function usePhoneSidebarOpen() {
 
 /** Reuses the owner's close/pending contract and the standard focus lifetime. */
 export function PhoneSidebarView({
+  open = true,
   title,
   onBack,
+  onExitComplete,
   footerBackLabel,
   children,
   className,
   onKeyDownCapture,
 }: {
+  open?: boolean | undefined;
   title: string;
   onBack: () => void;
-  /** Optional thumb-reachable return for the session details view only. */
+  /** Called once the exit animation finishes and the view unmounts. */
+  onExitComplete?: (() => void) | undefined;
+  /** Optional thumb-reachable return for callers that explicitly request one. */
   footerBackLabel?: string | undefined;
   children: ReactNode;
   className?: string | undefined;
@@ -100,24 +111,77 @@ export function PhoneSidebarView({
 }) {
   const sidebar = usePhoneSidebar();
   const drawerOpen = usePhoneSidebarOpen();
-  const view = useRef<HTMLDivElement>(null);
-  const target = sidebar?.target;
+  const layerRef = useRef<HTMLDivElement>(null);
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const target = sidebar?.target ?? null;
   const enterView = sidebar?.enterView;
   const returnFocus = sidebar?.returnFocus;
-  useLayoutEffect(() => enterView?.(), [enterView]);
+
+  const [mounted, setMounted] = useState(open);
+  const [leaving, setLeaving] = useState(false);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const motionRef = useRef<SidebarViewMotionController | null>(null);
+  const exitHandoffRef = useRef<SidebarExitHandoff | null>(null);
+  const onExitCompleteRef = useRef(onExitComplete);
+  onExitCompleteRef.current = onExitComplete;
+  const back = useRef(onBack);
+  back.current = onBack;
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setMounted(true);
+      setLeaving(false);
+    } else if (mounted) {
+      if (!drawerOpen || target === null) {
+        setMounted(false);
+        setLeaving(false);
+      } else {
+        setLeaving(true);
+      }
+    }
+  }
+
+  // Keep the last rendered title/children frozen while sliding out so owners that
+  // clear local content on close do not flash an empty view mid-exit.
+  const snapshotRef = useRef<{ title: string; children: ReactNode }>({ title, children });
+  if (open) {
+    snapshotRef.current = { title, children };
+  }
+  useEffect(() => {
+    if (!mounted) {
+      snapshotRef.current = { title: "", children: null };
+    }
+    if (!open && !mounted) {
+      onExitCompleteRef.current?.();
+    }
+  }, [open, mounted]);
+
   useLayoutEffect(() => {
+    if (!open) return;
+    return enterView?.();
+  }, [open, enterView]);
+
+  useLayoutEffect(() => {
+    if (!open || target === null) return;
     const active = document.activeElement;
     const previous = active instanceof HTMLElement && active !== document.body ? active : null;
-    const content = target?.parentElement?.querySelector<HTMLElement>(
+    const content = target.parentElement?.querySelector<HTMLElement>(
       "[data-phone-sidebar-content]",
     );
     if (previous && content?.contains(previous) && returnFocus) returnFocus.current = previous;
     if (content) content.inert = true;
     return () => {
       queueMicrotask(() => {
-        if (content) content.inert = target?.querySelector("[data-phone-sidebar-view]") !== null;
+        if (content) {
+          content.inert =
+            target.querySelector(
+              '[data-phone-sidebar-layer]:not([data-leaving="true"]) [data-phone-sidebar-view]',
+            ) !== null;
+        }
         const focused = document.activeElement;
-        if (!target?.closest("[data-phone-drawer][data-open]")) return;
+        if (!target.closest("[data-phone-drawer][data-open]")) return;
         if (
           focused !== document.body &&
           focused?.isConnected &&
@@ -126,7 +190,7 @@ export function PhoneSidebarView({
         )
           return;
         const fallback = target
-          ?.closest("[data-phone-drawer]")
+          .closest("[data-phone-drawer]")
           ?.querySelector<HTMLElement>("[data-phone-sidebar-return]");
         const control =
           previous?.isConnected && previous.getClientRects().length > 0
@@ -137,53 +201,135 @@ export function PhoneSidebarView({
         control?.focus({ preventScroll: true });
       });
     };
-  }, [target, returnFocus]);
-  useModalLayer(view, drawerOpen, onBack);
-  const back = useRef(onBack);
-  back.current = onBack;
+  }, [open, target, returnFocus]);
+
+  // Mount/dispose the WAAPI transition + left-edge swipe-back controller.
+  useLayoutEffect(() => {
+    if (!mounted || target === null) return;
+    const layer = layerRef.current;
+    const scrim = scrimRef.current;
+    const view = viewRef.current;
+    if (layer === null || scrim === null || view === null) return;
+
+    const controller = createSidebarViewMotion({
+      target,
+      layer,
+      view,
+      scrim,
+      onCommitSwipeBack: (handoff) => {
+        exitHandoffRef.current = handoff;
+        back.current();
+      },
+    });
+    motionRef.current = controller;
+    return () => {
+      controller.dispose();
+      if (motionRef.current === controller) motionRef.current = null;
+    };
+  }, [mounted, target]);
+
+  // Drive push-in and pop-out animations whenever `open` / `leaving` transitions.
+  useLayoutEffect(() => {
+    if (!mounted || target === null) return;
+    const controller = motionRef.current;
+    if (controller === null) return;
+
+    if (open) {
+      exitHandoffRef.current = null;
+      controller.playEnter();
+      return;
+    }
+
+    if (leaving) {
+      if (!drawerOpen) {
+        exitHandoffRef.current = null;
+        controller.cancelAndReset();
+        setMounted(false);
+        setLeaving(false);
+        return;
+      }
+      const handoff = exitHandoffRef.current;
+      exitHandoffRef.current = null;
+      controller.playExit(handoff, () => {
+        setMounted(false);
+        setLeaving(false);
+      });
+    }
+  }, [mounted, open, leaving, drawerOpen, target]);
+
+  useModalLayer(viewRef, open && drawerOpen, onBack);
+
   const wasDrawerOpen = useRef(drawerOpen);
   useEffect(() => {
     const closed = wasDrawerOpen.current && !drawerOpen;
     wasDrawerOpen.current = drawerOpen;
-    if (closed) back.current();
-  }, [drawerOpen]);
-  if (sidebar?.target == null) return null;
+    if (closed && open) back.current();
+    if (closed && leaving) {
+      motionRef.current?.cancelAndReset();
+      setMounted(false);
+      setLeaving(false);
+    }
+  }, [drawerOpen, open, leaving]);
+
+  if (target === null || !mounted) return null;
+
+  const displayTitle = open ? title : snapshotRef.current.title;
+  const displayChildren = open ? children : snapshotRef.current.children;
   const content = (
     <>
       <div className={css.header}>
-        <button type="button" className={css.back} aria-label={sidebar.backLabel} onClick={onBack}>
+        <button
+          type="button"
+          className={css.back}
+          aria-label={sidebar!.backLabel}
+          onClick={leaving ? undefined : onBack}
+        >
           <IconChevronLeftOutlineRegular size={18} />
         </button>
-        <h2>{title}</h2>
+        <h2>{displayTitle}</h2>
       </div>
-      {children}
+      {displayChildren}
     </>
   );
+
   return createPortal(
     <div
-      ref={view}
-      className={clsx(className, css.view, footerBackLabel !== undefined && css.withFooter)}
-      data-phone-sidebar-view
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      tabIndex={-1}
-      onKeyDownCapture={onKeyDownCapture}
-      onClick={(event) => event.stopPropagation()}
+      ref={layerRef}
+      className={css.layer}
+      data-phone-sidebar-layer=""
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
     >
-      {footerBackLabel === undefined ? (
-        content
-      ) : (
-        <>
-          <div className={css.content}>{content}</div>
-          <div className={css.footer}>
-            <button type="button" className={css.footerBack} onClick={onBack}>
-              {footerBackLabel}
-            </button>
-          </div>
-        </>
-      )}
+      <div ref={scrimRef} className={css.scrim} aria-hidden="true" />
+      <div
+        ref={viewRef}
+        className={clsx(className, css.view, footerBackLabel !== undefined && css.withFooter)}
+        data-phone-sidebar-view={leaving ? "leaving" : "entering"}
+        role="dialog"
+        aria-modal="true"
+        aria-label={displayTitle}
+        tabIndex={-1}
+        onKeyDownCapture={leaving ? undefined : onKeyDownCapture}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {footerBackLabel === undefined ? (
+          content
+        ) : (
+          <>
+            <div className={css.content}>{content}</div>
+            <div className={css.footer}>
+              <button
+                type="button"
+                className={css.footerBack}
+                onClick={leaving ? undefined : onBack}
+              >
+                {footerBackLabel}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>,
-    sidebar.target,
+    target,
   );
 }

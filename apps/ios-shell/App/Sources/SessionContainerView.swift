@@ -6,6 +6,7 @@ struct SessionContainerView: View {
     let hostID: UUID
 
     @State private var isShowingSwitcher = false
+    @State private var pendingOpenSwitcherAfterSettingsDismiss = false
     @State private var sessionStatus: SessionWebViewController.SessionStatus = .connecting
     @State private var chromeTheme: WebChromeTheme?
     @StateObject private var settingsSession = NativeSettingsSession()
@@ -26,13 +27,14 @@ struct SessionContainerView: View {
                 settingsSession: settingsSession,
                 onOpenHostSwitcher: {
                     appState.reloadHosts()
+                    bindSettingsDismissHook()
                     if settingsSession.isPresented {
-                        // One sheet at a time: close settings, then show the switcher.
+                        // One sheet at a time. `didDismiss` opens the switcher, including when the
+                        // sheet never appeared and SwiftUI will not call `onDismiss`.
+                        pendingOpenSwitcherAfterSettingsDismiss = true
                         settingsSession.dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                            isShowingSwitcher = true
-                        }
                     } else {
+                        pendingOpenSwitcherAfterSettingsDismiss = false
                         isShowingSwitcher = true
                     }
                 },
@@ -65,6 +67,7 @@ struct SessionContainerView: View {
             .ignoresSafeArea()
         }
         .preferredColorScheme(preferredScheme)
+        .onAppear { bindSettingsDismissHook() }
         .sheet(isPresented: $settingsSession.isPresented, onDismiss: {
             settingsSession.didDismiss()
         }) {
@@ -117,6 +120,34 @@ struct SessionContainerView: View {
         case .dark:
             return .dark
         }
+    }
+
+    /// Shared by the sheet `onDismiss` path and a close that happens before the sheet appears.
+    /// Both reach here through `NativeSettingsSession.didDismiss()`.
+    private func bindSettingsDismissHook() {
+        let pending = $pendingOpenSwitcherAfterSettingsDismiss
+        let showingSwitcher = $isShowingSwitcher
+        let session = settingsSession
+        session.onDidDismiss = { [weak session] in
+            guard let session else { return }
+            Self.openPendingSwitcherAfterSettingsDismiss(
+                pending: pending,
+                showingSwitcher: showingSwitcher,
+                settingsStillPresented: session.isPresented
+            )
+        }
+    }
+
+    private static func openPendingSwitcherAfterSettingsDismiss(
+        pending: Binding<Bool>,
+        showingSwitcher: Binding<Bool>,
+        settingsStillPresented: Bool
+    ) {
+        guard pending.wrappedValue else { return }
+        pending.wrappedValue = false
+        // A settings request queued during the close was just presented again.
+        if settingsStillPresented { return }
+        showingSwitcher.wrappedValue = true
     }
 }
 

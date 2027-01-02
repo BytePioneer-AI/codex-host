@@ -838,8 +838,7 @@
   min-height: 0;
 }
 
-.phoneDrawer:has([data-phone-sidebar-view]) .phoneDrawerContent {
-  opacity: 0;
+.phoneDrawer:has([data-phone-sidebar-view="settled"]) .phoneDrawerContent {
   visibility: hidden;
   pointer-events: none;
 }

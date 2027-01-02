@@ -15,7 +15,7 @@ import {
   type ImageAnnotatorLabels,
   type ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
-import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
+import { bindLightboxGestures } from "./image-lightbox-gestures.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
 import { useLightboxImage } from "./useLightboxImage.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
@@ -43,6 +43,10 @@ export interface ImageLightboxNavigation {
   nextLabel: string;
   /** Optional index counter text (e.g. "1 / 3"). */
   counter?: string | undefined;
+  /** Whether navigating to the previous item is available (defaults to true). */
+  canPrevious?: boolean | undefined;
+  /** Whether navigating to the next item is available (defaults to true). */
+  canNext?: boolean | undefined;
   onPrevious: () => void;
   onNext: () => void;
 }
@@ -57,295 +61,6 @@ function deepActiveElement(doc: Document): Element | null {
 
 const TABBABLE_SELECTOR =
   'button:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex="0"]';
-
-const LIGHTBOX_MIN_ZOOM = 1;
-const LIGHTBOX_MAX_ZOOM = 8;
-const LIGHTBOX_ZOOM_SNAP = 1.001;
-const LIGHTBOX_DBLCLICK_ZOOM = 2;
-const LIGHTBOX_DBLCLICK_EPS = 1.01;
-
-/**
- * Bind touch pinch/pan, wheel/trackpad zoom, Shift+Wheel pan, zoomed mouse drag-pan,
- * and double-click zoom/reset onto a single shared (scale, x, y) transform state.
- */
-function bindLightboxGestures(view: HTMLElement, image: HTMLElement): () => void {
-  let scale = 1;
-  let x = 0;
-  let y = 0;
-  let zoomed = false;
-  let panning = false;
-  let previous: { x: number; y: number; distance: number } | undefined;
-  let drag:
-    | {
-        pointerId: number;
-        startX: number;
-        startY: number;
-        originX: number;
-        originY: number;
-        limitX: number;
-        limitY: number;
-      }
-    | undefined;
-
-  const isAnnotatorTarget = (target: EventTarget | null): boolean =>
-    target instanceof Element &&
-    target.closest("[data-image-annotator-ui], [data-image-annotator-canvas]") !== null;
-
-  const setZoomed = (next: boolean): void => {
-    if (zoomed === next) return;
-    zoomed = next;
-    if (next) image.setAttribute("data-zoomed", "true");
-    else image.removeAttribute("data-zoomed");
-  };
-
-  const setPanning = (next: boolean): void => {
-    if (panning === next) return;
-    panning = next;
-    if (next) image.setAttribute("data-panning", "true");
-    else image.removeAttribute("data-panning");
-  };
-
-  const computeLimits = (
-    viewWidth: number,
-    viewHeight: number,
-    imgWidth: number,
-    imgHeight: number,
-    nextScale: number,
-  ): { limitX: number; limitY: number } => ({
-    limitX: Math.max(0, (imgWidth * nextScale - viewWidth) / 2),
-    limitY: Math.max(0, (imgHeight * nextScale - viewHeight) / 2),
-  });
-
-  const applyTransform = (limitX: number, limitY: number): void => {
-    if (scale <= LIGHTBOX_ZOOM_SNAP) {
-      scale = 1;
-      x = 0;
-      y = 0;
-      image.style.removeProperty("transform");
-      setZoomed(false);
-      setPanning(false);
-    } else {
-      x = Math.max(-limitX, Math.min(limitX, x));
-      y = Math.max(-limitY, Math.min(limitY, y));
-      image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-      setZoomed(true);
-    }
-    image.dispatchEvent(new Event("lightboxtransform"));
-  };
-
-  const draw = (rect: DOMRect): void => {
-    const { limitX, limitY } = computeLimits(
-      rect.width,
-      rect.height,
-      image.offsetWidth,
-      image.offsetHeight,
-      scale,
-    );
-    applyTransform(limitX, limitY);
-  };
-
-  const getAnchor = (clientX: number, clientY: number): { x: number; y: number } => {
-    const imgRect = image.getBoundingClientRect();
-    const centerX = imgRect.left + imgRect.width / 2 - x;
-    const centerY = imgRect.top + imgRect.height / 2 - y;
-    return {
-      x: clientX - centerX,
-      y: clientY - centerY,
-    };
-  };
-
-  const endDrag = (pointerId?: number): void => {
-    if (drag === undefined) return;
-    if (pointerId !== undefined && drag.pointerId !== pointerId) return;
-    const activeId = drag.pointerId;
-    drag = undefined;
-    try {
-      if (image.hasPointerCapture?.(activeId)) image.releasePointerCapture(activeId);
-    } catch {
-      // Capture may already have been released by the browser.
-    }
-    setPanning(false);
-  };
-
-  const move = (event: TouchEvent): void => {
-    if (isAnnotatorTarget(event.target)) return;
-    const [a, b] = event.touches;
-    if (!a || event.touches.length > 2 || event.type === "touchcancel") {
-      previous = undefined;
-      return;
-    }
-    // Suppress the compatibility mouse press on the mask after a pinch.
-    if (b && event.cancelable) event.preventDefault();
-    const rect = view.getBoundingClientRect();
-    const point = {
-      x: (a.clientX + (b ?? a).clientX - rect.width) / 2 - rect.left,
-      y: (a.clientY + (b ?? a).clientY - rect.height) / 2 - rect.top,
-      distance: b ? Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) : 0,
-    };
-    const from = previous;
-    previous = point;
-    // Rebase when fingers join or leave so the remaining finger can keep panning.
-    if (!from || event.type !== "touchmove") return;
-    const next =
-      from.distance && point.distance
-        ? Math.max(
-            LIGHTBOX_MIN_ZOOM,
-            Math.min(LIGHTBOX_MAX_ZOOM, (scale * point.distance) / from.distance),
-          )
-        : scale;
-    const ratio = next / scale;
-    x = point.x + (x - from.x) * ratio;
-    y = point.y + (y - from.y) * ratio;
-    scale = next;
-    draw(rect);
-  };
-
-  const onWheel = (event: WheelEvent): void => {
-    if (isAnnotatorTarget(event.target)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.target instanceof Element && event.target.closest("button") !== null) return;
-    if (image.offsetWidth <= 0 || image.offsetHeight <= 0) return;
-    const rect = view.getBoundingClientRect();
-    if (event.shiftKey && !event.ctrlKey) {
-      if (scale <= LIGHTBOX_ZOOM_SNAP) return;
-      const dx = -normalizeWheelDelta(
-        event.deltaX,
-        event.deltaMode,
-        rect.width || window.innerWidth,
-      );
-      const dy = -normalizeWheelDelta(
-        event.deltaY,
-        event.deltaMode,
-        rect.height || window.innerHeight,
-      );
-      x += dx;
-      y += dy;
-      draw(rect);
-      return;
-    }
-    const next = computeWheelZoom(
-      scale,
-      event.deltaY,
-      event.deltaMode,
-      Boolean(event.ctrlKey),
-      LIGHTBOX_MIN_ZOOM,
-      LIGHTBOX_MAX_ZOOM,
-      rect.height || window.innerHeight,
-    );
-    if (next <= LIGHTBOX_ZOOM_SNAP) {
-      scale = 1;
-      x = 0;
-      y = 0;
-      draw(rect);
-      return;
-    }
-    const anchor = getAnchor(event.clientX, event.clientY);
-    const ratio = next / scale;
-    x = anchor.x + (x - anchor.x) * ratio;
-    y = anchor.y + (y - anchor.y) * ratio;
-    scale = next;
-    draw(rect);
-  };
-
-  const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== "mouse" || event.button !== 0 || scale <= LIGHTBOX_ZOOM_SNAP) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = view.getBoundingClientRect();
-    const { limitX, limitY } = computeLimits(
-      rect.width,
-      rect.height,
-      image.offsetWidth,
-      image.offsetHeight,
-      scale,
-    );
-    drag = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: x,
-      originY: y,
-      limitX,
-      limitY,
-    };
-    try {
-      image.setPointerCapture?.(event.pointerId);
-    } catch {
-      // Ignore synthetic events without an active pointer.
-    }
-    setPanning(true);
-  };
-
-  const onPointerMove = (event: PointerEvent): void => {
-    if (drag === undefined || event.pointerId !== drag.pointerId) return;
-    event.preventDefault();
-    x = drag.originX + (event.clientX - drag.startX);
-    y = drag.originY + (event.clientY - drag.startY);
-    applyTransform(drag.limitX, drag.limitY);
-  };
-
-  const onPointerUp = (event: PointerEvent): void => {
-    endDrag(event.pointerId);
-  };
-
-  const onWindowBlur = (): void => {
-    endDrag();
-  };
-
-  const onDoubleClick = (event: MouseEvent): void => {
-    if (event.button !== 0 || image.offsetWidth <= 0 || image.offsetHeight <= 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = view.getBoundingClientRect();
-    if (scale <= LIGHTBOX_DBLCLICK_EPS) {
-      const next = LIGHTBOX_DBLCLICK_ZOOM;
-      const anchor = getAnchor(event.clientX, event.clientY);
-      const ratio = next / scale;
-      x = anchor.x + (x - anchor.x) * ratio;
-      y = anchor.y + (y - anchor.y) * ratio;
-      scale = next;
-    } else {
-      scale = 1;
-      x = 0;
-      y = 0;
-    }
-    draw(rect);
-  };
-
-  // Browser chrome can resize the viewport while the user is reading a zoomed image.
-  const resize =
-    typeof ResizeObserver === "function"
-      ? new ResizeObserver(() => draw(view.getBoundingClientRect()))
-      : null;
-  resize?.observe(view);
-  resize?.observe(image);
-  const events = ["touchstart", "touchmove", "touchend", "touchcancel"] as const;
-  for (const type of events) view.addEventListener(type, move, { passive: false });
-  view.addEventListener("wheel", onWheel, { passive: false });
-  image.addEventListener("pointerdown", onPointerDown);
-  image.addEventListener("dblclick", onDoubleClick);
-  window.addEventListener("pointermove", onPointerMove);
-  window.addEventListener("pointerup", onPointerUp);
-  window.addEventListener("pointercancel", onPointerUp);
-  window.addEventListener("blur", onWindowBlur);
-  return () => {
-    resize?.disconnect();
-    endDrag();
-    for (const type of events) view.removeEventListener(type, move);
-    view.removeEventListener("wheel", onWheel);
-    image.removeEventListener("pointerdown", onPointerDown);
-    image.removeEventListener("dblclick", onDoubleClick);
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-    window.removeEventListener("pointercancel", onPointerUp);
-    window.removeEventListener("blur", onWindowBlur);
-    image.style.removeProperty("transform");
-    setZoomed(false);
-    setPanning(false);
-    image.dispatchEvent(new Event("lightboxtransform"));
-  };
-}
 
 /**
  * Document-level original-image preview opened by clicking a thumbnail.
@@ -397,11 +112,14 @@ export function ImageLightbox({
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const viewRef = useRef<HTMLDivElement | null>(null);
+  const maskRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
   const returnFocusTargetRef = useRef<HTMLElement | null>(returnFocusTarget ?? null);
   const navigationRef = useRef(navigation);
   const onCloseRef = useRef(onClose);
+  const suppressMaskMouseUntilRef = useRef(0);
+  const pendingSwipeEnterDirRef = useRef<-1 | 0 | 1>(0);
 
   const activeOpen = open && (src !== "" || !!thumbnailSrc || fallback !== undefined);
   const [prevActiveOpen, setPrevActiveOpen] = useState(activeOpen);
@@ -479,18 +197,43 @@ export function ImageLightbox({
   useEffect(() => {
     if (!mounted) {
       lastSnapshotRef.current = null;
+      pendingSwipeEnterDirRef.current = 0;
       setAnnotatorActive(false);
     }
   }, [mounted]);
 
   useBackDismiss(closeRef, activeOpen, onClose);
 
+  const canNavigatePrevious =
+    nav !== undefined && nav.canPrevious !== false && !annotatorCommitting;
+  const canNavigateNext = nav !== undefined && nav.canNext !== false && !annotatorCommitting;
   useEffect(() => {
     if (!mounted || !hasImage || annotatorMounted) return;
     // Bind to the slide, not either resolution of the image.
-    if (viewRef.current && frameRef.current)
-      return bindLightboxGestures(viewRef.current, frameRef.current);
-  }, [annotatorMounted, mounted, hasImage, overlayKey]);
+    if (viewRef.current && frameRef.current) {
+      const enterDirection = pendingSwipeEnterDirRef.current;
+      pendingSwipeEnterDirRef.current = 0;
+      return bindLightboxGestures({
+        view: viewRef.current,
+        frame: frameRef.current,
+        mask: maskRef.current,
+        canNavigatePrevious,
+        canNavigateNext,
+        enterDirection,
+        onNavigate: (direction) => {
+          pendingSwipeEnterDirRef.current = direction;
+          if (direction > 0) navigationRef.current?.onNext();
+          else navigationRef.current?.onPrevious();
+        },
+        onSwipeDismiss: () => {
+          onCloseRef.current();
+        },
+        onSuppressMaskMouse: (untilMs) => {
+          suppressMaskMouseUntilRef.current = untilMs;
+        },
+      });
+    }
+  }, [annotatorMounted, mounted, hasImage, canNavigatePrevious, canNavigateNext, overlayKey]);
 
   useEffect(() => {
     if (!activeOpen) return;
@@ -512,10 +255,13 @@ export function ImageLightbox({
         !annotatorCommittingRef.current &&
         !deepActiveElement(document)?.matches("[data-image-annotator-text-editor]")
       ) {
+        const currentNav = navigationRef.current;
+        if (event.key === "ArrowLeft" && currentNav.canPrevious === false) return;
+        if (event.key === "ArrowRight" && currentNav.canNext === false) return;
         event.preventDefault();
         event.stopPropagation();
-        if (event.key === "ArrowLeft") navigationRef.current.onPrevious();
-        else navigationRef.current.onNext();
+        if (event.key === "ArrowLeft") currentNav.onPrevious();
+        else currentNav.onNext();
         return;
       }
       if (event.key === "Tab") {
@@ -596,10 +342,11 @@ export function ImageLightbox({
       data-image-annotator-native={annotatorMounted ? "" : undefined}
     >
       <div
+        ref={maskRef}
         className={css.mask}
         aria-hidden="true"
         onMouseDown={() => {
-          if (leaving) return;
+          if (leaving || performance.now() < suppressMaskMouseUntilRef.current) return;
           const active = deepActiveElement(document);
           if (active?.matches("[data-image-annotator-text-editor]")) {
             (active as HTMLElement).blur();
@@ -690,8 +437,12 @@ export function ImageLightbox({
             className={clsx(css.navButton, css.navPrev)}
             aria-label={nav.previousLabel}
             title={nav.previousLabel}
-            disabled={annotatorCommitting}
-            onClick={leaving || annotatorCommitting ? undefined : nav.onPrevious}
+            disabled={annotatorCommitting || nav.canPrevious === false}
+            onClick={
+              leaving || annotatorCommitting || nav.canPrevious === false
+                ? undefined
+                : nav.onPrevious
+            }
           >
             <IconChevronLeftOutlineRegular size={18} />
           </button>
@@ -700,8 +451,10 @@ export function ImageLightbox({
             className={clsx(css.navButton, css.navNext)}
             aria-label={nav.nextLabel}
             title={nav.nextLabel}
-            disabled={annotatorCommitting}
-            onClick={leaving || annotatorCommitting ? undefined : nav.onNext}
+            disabled={annotatorCommitting || nav.canNext === false}
+            onClick={
+              leaving || annotatorCommitting || nav.canNext === false ? undefined : nav.onNext
+            }
           >
             <IconChevronRightOutlineRegular size={18} />
           </button>

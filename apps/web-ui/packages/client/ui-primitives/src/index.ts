@@ -68,6 +68,8 @@ export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export { InlineImageLoading, useInlineImage } from "./InlineImage.tsx";
+export { freshImageUrl, nextImageLoad } from "./markdown/image-load.ts";
 export { ImageCompareStage } from "./ImageCompareStage.tsx";
 export type {
   ImageCompareItem,

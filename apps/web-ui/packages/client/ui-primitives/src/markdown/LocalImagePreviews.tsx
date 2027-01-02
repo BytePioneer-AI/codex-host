@@ -10,9 +10,10 @@
  *   strip when none succeed) while leaving the inline prose link untouched.
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import clsx from "clsx";
+import { InlineImageLoading, useInlineImage } from "../InlineImage.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";
 import { useImageLightboxGallery } from "../ImageLightboxGallery.tsx";
 import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
@@ -48,7 +49,6 @@ const LocalImagePreviewTile = memo(function LocalImagePreviewTile({
   readonly fileImages: FileImagesDelegate;
   readonly onFailed: (normalizedPath: string) => void;
 }): ReactNode {
-  const [status, setStatus] = useState<"loading" | "ready" | "revealed">("loading");
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
   const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -86,32 +86,26 @@ const LocalImagePreviewTile = memo(function LocalImagePreviewTile({
     [observeRef],
   );
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const srcRef = useRef<string | undefined>(displaySrc);
-  srcRef.current = displaySrc;
-  const attachImgRef = useCallback((node: HTMLImageElement | null) => {
-    const prev = imgRef.current;
-    imgRef.current = node;
-    if (prev !== null && prev !== node) {
-      prev.removeAttribute("src");
+  const { imgRef, ref, loading, className } = useInlineImage(displaySrc, () => {
+    if (useThumbnailUrl && controlledPreview.url !== undefined) {
+      setThumbnailFailedSrc(controlledPreview.url);
+      return;
     }
-    if (node !== null && !node.hasAttribute("src") && srcRef.current !== undefined) {
-      node.src = srcRef.current;
+    if (retryLoad === undefined) {
+      const load = nextImageLoad();
+      if (freshImageUrl(src, load) !== effectiveSrc) {
+        setThumbnailFailedSrc(null);
+        setRetryLoad(load);
+        return;
+      }
     }
-  }, []);
-
-  useLayoutEffect(() => {
-    const el = imgRef.current;
-    if (el !== null && displaySrc !== undefined && el.complete && el.naturalWidth > 0) {
-      setStatus("ready");
-    }
-  }, [displaySrc]);
+    onFailed(item.normalizedPath);
+  });
 
   const close = useCallback(() => {
     setOpen(false);
   }, []);
 
-  const loading = status === "loading";
   const baseLabel = item.alt ? `${fileImages.labels.open}: ${item.alt}` : fileImages.labels.open;
   const ariaLabel = overflowCount > 0 ? `${baseLabel} (+${String(overflowCount)})` : baseLabel;
 
@@ -171,36 +165,13 @@ const LocalImagePreviewTile = memo(function LocalImagePreviewTile({
         data-local-image-path={item.path}
         onClick={handleOpen}
       >
+        {loading && <InlineImageLoading label={fileImages.labels.loading} compact={!single} />}
         <img
-          ref={attachImgRef}
-          className={clsx(
-            css.image,
-            single ? css.imageSingle : css.imageGrid,
-            loading && css.imageLoading,
-            status === "revealed" && css.imageReveal,
-          )}
+          key={displaySrc}
+          ref={ref}
+          className={clsx(css.image, single ? css.imageSingle : css.imageGrid, className)}
           src={displaySrc}
           alt={item.alt}
-          onLoad={(event) => {
-            if (imgRef.current !== event.currentTarget) return;
-            setStatus((current) => (current === "loading" ? "revealed" : current));
-          }}
-          onError={(event) => {
-            if (imgRef.current !== event.currentTarget) return;
-            if (useThumbnailUrl && controlledPreview.url !== undefined) {
-              setThumbnailFailedSrc(controlledPreview.url);
-              return;
-            }
-            if (retryLoad === undefined) {
-              const load = nextImageLoad();
-              if (freshImageUrl(src, load) !== effectiveSrc) {
-                setThumbnailFailedSrc(null);
-                setRetryLoad(load);
-                return;
-              }
-            }
-            onFailed(item.normalizedPath);
-          }}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"

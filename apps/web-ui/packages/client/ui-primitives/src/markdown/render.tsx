@@ -18,8 +18,17 @@
  * may add node types this renderer has no mapping for.
  */
 
-import { Fragment, createElement, useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { Key, ReactNode } from "react";
+import {
+  Fragment,
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
+import type { Key, ReactNode, SyntheticEvent } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type * as Md from "mdast";
 import type {} from "mdast-util-math";
@@ -56,7 +65,8 @@ import {
   isControlledSameOriginImageUrl,
   useControlledImagePreview,
 } from "../image-downsample/index.ts";
-import { StateDot } from "../StateDot.tsx";
+import { Button } from "../Button.tsx";
+import { InlineImageLoading, useInlineImage } from "../InlineImage.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
 
@@ -810,6 +820,27 @@ function singleInlineCodeValue(children: Md.PhrasingContent[]): string | undefin
   return only.value.replace(/\r?\n|\r/g, " ");
 }
 
+function containsImage(node: Md.RootContent): boolean {
+  return (
+    node.type === "image" ||
+    node.type === "imageReference" ||
+    ("children" in node && node.children.some(containsImage))
+  );
+}
+
+// Keep retries outside the navigation target, including for mixed text/image links.
+const ImageRetryTarget = createContext<HTMLSpanElement | null>(null);
+
+function ImageLink({ children }: { children: ReactNode }): ReactNode {
+  const [target, setTarget] = useState<HTMLSpanElement | null>(null);
+  return (
+    <ImageRetryTarget.Provider value={target}>
+      {children}
+      <span ref={setTarget} />
+    </ImageRetryTarget.Provider>
+  );
+}
+
 function renderLinkNode(
   url: string,
   children: Md.PhrasingContent[],
@@ -824,13 +855,14 @@ function renderLinkNode(
       );
     }
   }
-  return renderAnchor(
+  const anchor = renderAnchor(
     url,
     renderChildren(children, { ...context, inLink: true }),
     key,
     !anchorWrapsOnlyImages(children),
     context.streaming,
   );
+  return children.some(containsImage) ? <ImageLink key={key}>{anchor}</ImageLink> : anchor;
 }
 
 /** Owner-resolved or allowlisted anchor; unsupported destinations retain only their label. */
@@ -1071,8 +1103,8 @@ function MarkdownImage({
       cacheBustable={source.cacheBustable}
       alt={alt}
       destination={destination}
-      preview={inLink ? undefined : fileImages}
-      standalone={standalone}
+      inLink={inLink}
+      standalone={standalone && !inLink}
     />
   );
 }
@@ -1125,17 +1157,21 @@ function LoadedMarkdownImage({
   cacheBustable,
   alt,
   destination,
-  preview,
+  inLink,
   standalone,
 }: {
   src: string;
   cacheBustable: boolean;
   alt: string;
   destination: string;
-  preview: ReturnType<typeof useMarkdownDelegate>["fileImages"];
+  inLink: boolean;
   standalone: boolean;
 }): ReactNode {
-  const [status, setStatus] = useState<"loading" | "ready" | "revealed" | "failed">("loading");
+  const { fileImages } = useMarkdownDelegate();
+  const labels = fileImages?.labels;
+  const preview = inLink ? undefined : fileImages;
+  const retryTarget = useContext(ImageRetryTarget);
+  const [failed, setFailed] = useState(false);
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
   const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -1162,7 +1198,6 @@ function LoadedMarkdownImage({
       : controlledPreview.fallbackToDirect || thumbnailFailedSrc !== null
         ? effectiveSrc
         : undefined;
-  const observeImgDirectly = preview === undefined && !standalone;
   const observeRef = controlledPreview.observeRef;
   const attachButtonRef = useCallback(
     (node: HTMLButtonElement | null) => {
@@ -1171,91 +1206,72 @@ function LoadedMarkdownImage({
     },
     [observeRef],
   );
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const srcRef = useRef<string | undefined>(displaySrc);
-  srcRef.current = displaySrc;
-  const attachImgRef = useCallback(
-    (node: HTMLImageElement | null) => {
-      const prev = imgRef.current;
-      imgRef.current = node;
-      if (prev !== null && prev !== node) {
-        prev.removeAttribute("src");
-      }
-      if (node !== null && !node.hasAttribute("src") && srcRef.current !== undefined) {
-        node.src = srcRef.current;
-      }
-      if (observeImgDirectly) {
-        observeRef(node);
-      }
-    },
-    [observeImgDirectly, observeRef],
-  );
+  const retry = () => {
+    setThumbnailFailedSrc(null);
+    setRetryLoad(nextImageLoad());
+    setFailed(false);
+  };
+  const { imgRef, ref, loading, className } = useInlineImage(displaySrc, () => {
+    if (useThumbnailUrl && controlledPreview.url !== undefined) {
+      setThumbnailFailedSrc(controlledPreview.url);
+    } else if (cacheBustable && retryLoad === undefined && !/^(?:data|blob):/iu.test(src)) {
+      retry();
+    } else {
+      setFailed(true);
+    }
+  });
   const close = useCallback(() => {
     setOpen(false);
   }, []);
-  useLayoutEffect(() => {
-    const el = imgRef.current;
-    if (el !== null && displaySrc !== undefined && el.complete && el.naturalWidth > 0) {
-      setStatus("ready");
-    }
-  }, [displaySrc]);
-  if (status === "failed")
+  if (failed) {
+    // Portal events still bubble through the React link, including file-link shortcuts.
+    const stopLinkEvent = (event: SyntheticEvent) => {
+      if (inLink) event.stopPropagation();
+    };
+    const action = labels?.retry && (
+      <Button
+        variant="outline"
+        className={css.imageRetry}
+        aria-label={inLink && alt ? `${labels.retry} ${alt}` : undefined}
+        onKeyDown={stopLinkEvent}
+        onContextMenu={stopLinkEvent}
+        onClick={(event) => {
+          stopLinkEvent(event);
+          retry();
+        }}
+      >
+        {labels.retry}
+      </Button>
+    );
     return (
       <span className={css.imageAlt}>
-        {preview === undefined ? "" : `${preview.labels.failed} · `}
+        {labels && `${labels.failed} · `}
         {alt || destination}
+        {inLink ? retryTarget && createPortal(action, retryTarget) : action}
       </span>
     );
-  const loading = status === "loading";
-  const framed = preview !== undefined || standalone;
+  }
   const img = (
     <img
-      ref={attachImgRef}
-      className={clsx(
-        css.image,
-        framed && loading && css.imageLoading,
-        status === "revealed" && css.imageReveal,
-      )}
+      key={displaySrc}
+      ref={ref}
+      className={clsx(css.image, className)}
       src={displaySrc}
       alt={alt}
-      onLoad={(event) => {
-        if (imgRef.current !== event.currentTarget) return;
-        setStatus((current) => (current === "loading" ? "revealed" : current));
-      }}
-      onError={(event) => {
-        if (imgRef.current !== event.currentTarget) return;
-        if (useThumbnailUrl && controlledPreview.url !== undefined) {
-          setThumbnailFailedSrc(controlledPreview.url);
-          return;
-        }
-        if (cacheBustable && retryLoad === undefined) {
-          const load = nextImageLoad();
-          if (freshImageUrl(src, load) !== effectiveSrc) {
-            setThumbnailFailedSrc(null);
-            setRetryLoad(load);
-            return;
-          }
-        }
-        setStatus("failed");
-      }}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
     />
   );
-  const placeholder =
-    framed && loading ? (
-      <span className={css.imagePlaceholder} role="status" aria-live="polite">
-        <StateDot state="ongoing" size={16} inheritColor />
-        {preview !== undefined && <span>{preview.labels.loading}</span>}
-      </span>
-    ) : null;
+  const placeholder = loading && (
+    <InlineImageLoading label={labels?.loading ?? alt} compact={!standalone || !preview} />
+  );
+  const inline = !standalone && clsx(css.imageInline, loading && css.imageInlineLoading);
   if (preview === undefined) {
-    if (!standalone) return img;
     return (
       <span
         ref={observeRef}
-        className={clsx(css.imageFrame, loading && css.imageFrameLoading)}
+        className={clsx(css.imageFrame, inline, standalone && loading && css.imageFrameLoading)}
         aria-busy={loading || undefined}
       >
         {placeholder}
@@ -1271,7 +1287,8 @@ function LoadedMarkdownImage({
         className={clsx(
           css.imageButton,
           standalone && css.imageButtonStandalone,
-          loading && css.imageButtonLoading,
+          inline,
+          standalone && loading && css.imageButtonLoading,
         )}
         title={loading ? preview.labels.loading : preview.labels.open}
         aria-label={

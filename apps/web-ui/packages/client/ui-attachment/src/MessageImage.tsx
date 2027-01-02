@@ -4,8 +4,10 @@ import type {
   MessageImageLoader,
   OriginalImageLease,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { IconRefreshOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  IconRefreshOutlineRegular,
+  InlineImageLoading,
+  useInlineImage,
   ImageLightbox,
   routeAnnotatedFileToComposer,
   useImageLightboxGallery,
@@ -140,7 +142,7 @@ function dimensionsOf(
  * Compact history renderer with retryable loading and click-to-open original
  * preview. A lone image renders at its `singleFit` size; an image among
  * several renders as a fixed 64px square tile. The preview arm displays its
- * local URL directly — no loader round-trip, no failure/retry surface.
+ * local URL directly and retries by remounting the same resource.
  * List thumbnails use status icons with localized tooltips and accessible names.
  *
  * @param props.image - the durable reference to load, or the local preview to display.
@@ -204,6 +206,7 @@ export function MessageImage({
   const thumbnailLoad = retryLoad ?? load;
   const request = useCallback(() => {
     setNearViewport(true);
+    if (!attachment) setError(null);
     if (attachment && load.reload) {
       // A click owns one revalidation even if a live update replaces the loader mid-read.
       const cached = load.peek?.(attachment);
@@ -433,25 +436,21 @@ export function MessageImage({
 
   const src = preview?.url ?? loaded;
   const hasOriginal = attachment !== undefined && typeof load.loadOriginal === "function";
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const srcRef = useRef<string | null>(src);
-  srcRef.current = src;
-  const attachImgRef = useCallback((node: HTMLImageElement | null) => {
-    const prev = imgRef.current;
-    imgRef.current = node;
-    if (prev !== null && prev !== node) {
-      prev.removeAttribute("src");
-    }
-    if (node !== null && !node.hasAttribute("src") && srcRef.current !== null) {
-      node.src = srcRef.current;
-    }
-  }, []);
+  const inline = useInlineImage(
+    src ?? undefined,
+    () => setError("unavailable"),
+    ({ naturalWidth: width, naturalHeight: height }) => {
+      if (knownOriginal !== undefined || width <= 0 || height <= 0) return;
+      setNatural((previous) =>
+        previous?.width === width && previous.height === height ? previous : { width, height },
+      );
+    },
+  );
   const label =
     ("attachment" in image ? image.label : undefined) ??
     preview?.name ??
     attachment?.name ??
     labels.image;
-  const loadingThumbnail = variant === "thumbnail" && src === null;
   if (error === "too-large")
     return (
       <div className={css.error} data-variant={variant} role="status" title={labels.tooLarge}>
@@ -489,9 +488,9 @@ export function MessageImage({
             ? undefined
             : { width: fit.width, height: fit.height, aspectRatio: fit.aspectRatio }
         }
-        title={loadingThumbnail ? labels.loading : labels.open}
-        aria-label={loadingThumbnail ? labels.loading : labels.openNamed(label)}
-        aria-busy={loadingThumbnail || undefined}
+        title={inline.loading ? labels.loading : labels.open}
+        aria-label={inline.loading ? labels.loading : labels.openNamed(label)}
+        aria-busy={inline.loading || undefined}
         onClick={() => {
           if (src === null) return;
           if (gallery !== null) {
@@ -526,35 +525,16 @@ export function MessageImage({
           setOpen(true);
         }}
       >
-        {src === null ? (
-          <span className={css.loading} aria-hidden={loadingThumbnail || undefined}>
-            {loadingThumbnail ? (
-              <StateDot state="ongoing" size={16} inheritColor />
-            ) : (
-              labels.loading
-            )}
-          </span>
-        ) : (
+        {inline.loading && <InlineImageLoading label={labels.loading} compact />}
+        {src !== null && (
           <img
-            ref={attachImgRef}
+            key={src}
+            ref={inline.ref}
+            className={inline.className}
             src={src}
             alt={label}
             loading="lazy"
             decoding="async"
-            onLoad={(event) => {
-              if (imgRef.current !== event.currentTarget || knownOriginal !== undefined) return;
-              const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
-              if (width > 0 && height > 0)
-                setNatural((previous) =>
-                  previous?.width === width && previous.height === height
-                    ? previous
-                    : { width, height },
-                );
-            }}
-            onError={(event) => {
-              if (imgRef.current !== event.currentTarget) return;
-              setError("unavailable");
-            }}
             style={fit === undefined ? undefined : { objectPosition: fit.objectPosition }}
           />
         )}

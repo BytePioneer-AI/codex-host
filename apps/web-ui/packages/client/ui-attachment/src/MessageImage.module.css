@@ -16,6 +16,7 @@
 }
 
 .frame {
+  position: relative;
   display: grid;
   flex: 0 0 auto;
   place-items: center;
@@ -44,14 +45,14 @@
   object-fit: cover;
 }
 
-.loading,
-.error {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  line-height: 18px;
+.frame[aria-busy] {
+  cursor: default;
 }
 
 .error {
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  min-height: 44px;
   max-width: 240px;
   padding: 10px 12px;
   border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);

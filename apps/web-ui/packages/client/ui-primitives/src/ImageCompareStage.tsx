@@ -71,6 +71,8 @@ export interface ImageCompareStageProps {
   readonly onSwipePairChange?: ((pair: readonly [string, string]) => void) | undefined;
   readonly initialPosition?: number | undefined;
   readonly onZoom?: ((itemId: string) => void) | undefined;
+  /** Status controls outside the clipped layers and the slider's pointer capture. */
+  readonly swipeOverlay?: ReactNode;
   readonly hideSwipeToolbar?: boolean | undefined;
   readonly hideStageZoom?: boolean | undefined;
   readonly labels?: ImageCompareStageLabels | undefined;
@@ -122,6 +124,7 @@ export function ImageCompareStage({
   onSwipePairChange,
   initialPosition = 50,
   onZoom,
+  swipeOverlay,
   hideSwipeToolbar = false,
   hideStageZoom = false,
   labels,
@@ -580,6 +583,7 @@ export function ImageCompareStage({
                 </span>
               </div>
             </div>
+            {swipeOverlay}
           </div>
 
           <div className={css.swipeCaptionBar}>

@@ -14,6 +14,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { CheckIcon, MaximizeIcon } from "@solar-icons/react/linear";
 import {
@@ -29,7 +30,11 @@ import {
   Button,
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
-  IconWarningOutlineRegular,
+  freshImageUrl,
+  IconRefreshOutlineRegular,
+  InlineImageLoading,
+  nextImageLoad,
+  useInlineImage,
   ImageCompareStage,
   ImageLightbox,
   Menu,
@@ -73,6 +78,8 @@ export interface DecisionCardLabels {
   readonly selectHint: string;
   readonly thenPrefix: string;
   readonly imageLoadFailed: string;
+  readonly imageLoading: string;
+  readonly retry: string;
   readonly zoomDialogTitle: string;
   readonly close: string;
   readonly previousOption: string;
@@ -138,35 +145,73 @@ export function DecisionModeTabs({
 function DecisionImagePreview({
   src,
   alt,
-  failedLabel,
+  labels,
+  overlay,
+  side,
 }: {
   readonly src: string;
   readonly alt: string;
-  readonly failedLabel: string;
+  readonly labels: DecisionCardLabels;
+  readonly overlay: HTMLDivElement | null;
+  readonly side: "left" | "right";
 }): ReactNode {
+  const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
+  const url = freshImageUrl(src, attempt);
+  const image = useInlineImage(url, () => setFailed(true));
 
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (failed) {
-    return (
-      <div className={css.imageFallback} role="img" aria-label={alt}>
-        <IconWarningOutlineRegular size={18} />
-        <span>{failedLabel}</span>
-      </div>
-    );
-  }
+  const status = failed ? (
+    <div className={css.imageFallback}>
+      <span role="status">{labels.imageLoadFailed}</span>
+      <Button
+        variant="outline"
+        className={css.imageRetry}
+        icon={<IconRefreshOutlineRegular size={14} />}
+        aria-label={`${labels.retry}: ${alt}`}
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") event.stopPropagation();
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          setAttempt(nextImageLoad());
+          setFailed(false);
+        }}
+      >
+        {labels.retry}
+      </Button>
+    </div>
+  ) : image.loading ? (
+    <InlineImageLoading label={labels.imageLoading} compact={overlay !== null} />
+  ) : null;
 
   return (
-    <img
-      src={src}
-      alt={alt}
-      className={css.previewImage}
-      draggable={false}
-      onError={() => setFailed(true)}
-    />
+    <div
+      className={css.imageFrame}
+      aria-busy={(!failed && image.loading) || undefined}
+      data-pending={status !== null || undefined}
+    >
+      {!failed && (
+        <img
+          key={url}
+          ref={image.ref}
+          src={url}
+          alt={alt}
+          className={clsx(css.previewImage, image.className)}
+          draggable={false}
+          decoding="async"
+        />
+      )}
+      {overlay && status
+        ? createPortal(
+            <div className={css.swipeStatus} data-side={side}>
+              {status}
+            </div>,
+            overlay,
+          )
+        : status}
+    </div>
   );
 }
 
@@ -255,6 +300,7 @@ export function DecisionCardBody({
   const [localNote, setLocalNote] = useState<string>(() => submission?.note ?? "");
   const [zoomedItemId, setZoomedItemId] = useState<string | null>(null);
   const [swipePair, setSwipePair] = useState<readonly [string, string] | undefined>(undefined);
+  const [swipeOverlay, setSwipeOverlay] = useState<HTMLDivElement | null>(null);
   const [pairMenuOpen, setPairMenuOpen] = useState(false);
   const [measuredHtmlHeights, setMeasuredHtmlHeights] = useState<Record<string, number>>({});
 
@@ -509,9 +555,12 @@ export function DecisionCardBody({
       const content =
         option.preview.kind === "image" ? (
           <DecisionImagePreview
+            key={`${hostId ?? ""}:${option.preview.assetId}`}
             src={buildUiCardAssetUrl(option.preview.assetId, hostId)}
             alt={option.preview.alt || option.label}
-            failedLabel={labels.imageLoadFailed}
+            labels={labels}
+            overlay={mode === "swipe" ? swipeOverlay : null}
+            side={option.id === resolvedSwipePair?.[0].id ? "left" : "right"}
           />
         ) : (
           <SandboxedHtmlFrame
@@ -545,10 +594,10 @@ export function DecisionCardBody({
     handleMeasuredHtmlHeight,
     hostId,
     htmlMaxHeight,
-    labels.adoptedTag,
-    labels.currentTag,
-    labels.imageLoadFailed,
-    labels.recommendedTag,
+    labels,
+    mode,
+    resolvedSwipePair,
+    swipeOverlay,
     payload.options,
     syncedHtmlHeight,
   ]);
@@ -738,6 +787,7 @@ export function DecisionCardBody({
           swipePair={resolvedSwipePairIds}
           onSwipePairChange={setSwipePair}
           onZoom={(itemId) => setZoomedItemId(itemId)}
+          swipeOverlay={<div className={css.swipeOverlay} ref={setSwipeOverlay} />}
           hideSwipeToolbar
           hideStageZoom={mode !== "side"}
           labels={labels.stage}

@@ -42,13 +42,17 @@ import {
   hasCoarsePrimaryPointer,
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
+  freshImageUrl,
+  InlineImageLoading,
   isControlledSameOriginImageUrl,
+  nextImageLoad,
   isInsideAnnotationMark,
   observeControlledImageViewport,
   ResponseAnnotationChip,
   selectionAnswerClassName,
   Tooltip,
   useControlledImagePreview,
+  useInlineImage,
   useDismissOnOutsidePointer,
   type MarkdownLabels,
   type MarkdownResponseAnnotations,
@@ -424,24 +428,88 @@ function resolveRpcImageSource(
   return null;
 }
 
-const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
-  roomId,
-  item,
-  onPreviewImage,
-  onOpenAttachmentContextMenu,
-  onImageLoad,
-  fallback,
-}: {
+interface AttachmentImageProps {
   readonly roomId: string;
   readonly item: GroupAttachment;
+  readonly imageLabels: GroupMarkdownImageLabels;
   readonly onPreviewImage: (image: GroupPreviewImageState) => void;
   readonly onOpenAttachmentContextMenu: (
     event: ReactMouseEvent<HTMLElement>,
     item: GroupAttachment,
   ) => void;
   readonly onImageLoad: () => void;
-  readonly fallback: ReactNode;
+}
+
+function GroupImageButton({
+  item,
+  imageLabels,
+  onPreviewImage,
+  onOpenAttachmentContextMenu,
+  onImageLoad,
+  observe,
+  preview,
+  src,
+  failed,
+  onError,
+  retry,
+}: AttachmentImageProps & {
+  readonly observe: (node: Element | null) => void;
+  readonly preview: Pick<GroupPreviewImageState, "url" | "thumbnailSrc" | "rpcSource">;
+  readonly src: string | undefined;
+  readonly failed: boolean;
+  readonly onError: () => void;
+  readonly retry: () => void;
 }): ReactNode {
+  const image = useInlineImage(src, onError, onImageLoad);
+  const loading = !failed && image.loading;
+  const failureLabel = [imageLabels.failed, imageLabels.retry].filter(Boolean).join(" · ");
+  return (
+    <button
+      ref={observe}
+      type="button"
+      className={css.msgImageBtn}
+      title={item.name}
+      aria-busy={loading || undefined}
+      aria-label={
+        failed ? `${failureLabel}: ${item.name}` : loading ? imageLabels.loading : item.name
+      }
+      onClick={(event) => {
+        if (failed) return retry();
+        if (src === undefined) return;
+        onPreviewImage({
+          ...preview,
+          name: item.name,
+          galleryKey: `group-att:${item.attachmentId}`,
+          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+          returnFocusTarget: event.currentTarget,
+        });
+      }}
+      onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+    >
+      {failed ? (
+        <span className={css.msgImageFailure}>{failureLabel}</span>
+      ) : (
+        <>
+          {loading && <InlineImageLoading label={imageLabels.loading} />}
+          <img
+            key={src}
+            ref={image.ref}
+            src={src}
+            alt={item.name}
+            className={clsx(css.msgImage, image.className)}
+            loading="lazy"
+            decoding="async"
+          />
+        </>
+      )}
+    </button>
+  );
+}
+
+const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage(
+  props: AttachmentImageProps & { readonly fallback: ReactNode },
+): ReactNode {
+  const { roomId, item, fallback } = props;
   const source = useMemo(() => resolveRpcImageSource(roomId, item), [roomId, item]);
   const [observedEl, setObservedEl] = useState<Element | null>(null);
   const [inViewport, setInViewport] = useState<boolean>(
@@ -457,58 +525,35 @@ const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
       setInViewport(visible);
     });
   }, [observedEl]);
-  const { url } = useGroupAttachmentImage(source, { enabled: inViewport });
-  if (url === undefined || source === null) {
-    return <div ref={setObservedEl}>{fallback}</div>;
-  }
+  const { url, status, retry } = useGroupAttachmentImage(source, { enabled: inViewport });
+  const [invalid, setInvalid] = useState(false);
+  if (source === null || status === "idle") return <div ref={setObservedEl}>{fallback}</div>;
   return (
-    <button
-      ref={setObservedEl}
-      type="button"
-      className={css.msgImageBtn}
-      title={item.name}
-      onClick={(event) =>
-        onPreviewImage({
-          url,
-          rpcSource: source,
-          name: item.name,
-          galleryKey: `group-att:${item.attachmentId}`,
-          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
-          returnFocusTarget: event.currentTarget,
-        })
-      }
-      onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
-    >
-      <img
+    <>
+      <GroupImageButton
+        {...props}
+        observe={setObservedEl}
         src={url}
-        alt={item.name}
-        className={css.msgImage}
-        loading="lazy"
-        decoding="async"
-        onLoad={onImageLoad}
+        preview={{ url, rpcSource: source }}
+        failed={invalid || status === "error"}
+        onError={() => setInvalid(true)}
+        retry={() => {
+          setInvalid(false);
+          retry();
+        }}
       />
-    </button>
+      {status === "error" && fallback}
+    </>
   );
 });
 
-const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage({
-  roomId,
-  item,
-  originalUrl,
-  onPreviewImage,
-  onOpenAttachmentContextMenu,
-  onImageLoad,
-}: {
-  readonly roomId: string;
-  readonly item: GroupAttachment;
-  readonly originalUrl: string;
-  readonly onPreviewImage: (image: GroupPreviewImageState) => void;
-  readonly onOpenAttachmentContextMenu: (
-    event: ReactMouseEvent<HTMLElement>,
-    item: GroupAttachment,
-  ) => void;
-  readonly onImageLoad: () => void;
-}): ReactNode {
+const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage(
+  props: AttachmentImageProps & { readonly originalUrl: string },
+): ReactNode {
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const originalUrl = freshImageUrl(props.originalUrl, attempt);
+  const { roomId } = props;
   const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
   const controlledEligible = isControlledSameOriginImageUrl(originalUrl);
   const preview = useControlledImagePreview({
@@ -529,39 +574,25 @@ const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage({
         : undefined;
 
   return (
-    <button
-      ref={preview.observeRef}
-      type="button"
-      className={css.msgImageBtn}
-      title={item.name}
-      onClick={(event) =>
-        onPreviewImage({
-          url: originalUrl,
-          thumbnailSrc: useThumbnail ? displaySrc : undefined,
-          name: item.name,
-          galleryKey: `group-att:${item.attachmentId}`,
-          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
-          returnFocusTarget: event.currentTarget,
-        })
-      }
-      onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
-    >
-      <img
-        src={displaySrc}
-        alt={item.name}
-        className={css.msgImage}
-        loading="lazy"
-        decoding="async"
-        onLoad={onImageLoad}
-        onError={() => {
-          if (useThumbnail && preview.url !== undefined) {
-            setThumbnailFailedSrc(preview.url);
-          }
-        }}
-      />
-    </button>
+    <GroupImageButton
+      {...props}
+      observe={preview.observeRef}
+      src={displaySrc}
+      preview={{ url: originalUrl, thumbnailSrc: useThumbnail ? displaySrc : undefined }}
+      failed={failed}
+      onError={() => {
+        if (useThumbnail && preview.url !== undefined) setThumbnailFailedSrc(preview.url);
+        else setFailed(true);
+      }}
+      retry={() => {
+        setThumbnailFailedSrc(null);
+        setAttempt(nextImageLoad());
+        setFailed(false);
+      }}
+    />
   );
 });
+
 /** Format compact visibility label for a private group message; gracefully falls back when any recipient is missing from the roster. */
 export function formatGroupPrivateVisibilityLabel(
   visibleToMemberIds: readonly string[] | undefined,
@@ -928,6 +959,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               if (useCustomRpc && !isRemoteRoom) {
                 return (
                   <DesktopGroupAttachmentImage
+                    imageLabels={imageLabels}
                     key={item.attachmentId}
                     roomId={msg.roomId}
                     item={item}
@@ -957,7 +989,8 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               }
               return (
                 <HttpGroupAttachmentImage
-                  key={item.attachmentId}
+                  imageLabels={imageLabels}
+                  key={`${item.attachmentId}:${url}`}
                   roomId={msg.roomId}
                   item={item}
                   originalUrl={url}

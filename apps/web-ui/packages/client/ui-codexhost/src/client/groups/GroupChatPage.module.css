@@ -3394,13 +3394,31 @@
 }
 
 .msgImageBtn {
+  position: relative;
+  max-width: 100%;
   padding: 0;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-alias-settings-card-radius);
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
   cursor: zoom-in;
   display: block;
+}
+
+.msgImageBtn[aria-busy] {
+  width: 220px;
+  height: 144px;
+  cursor: default;
+}
+
+.msgImageFailure {
+  display: grid;
+  min-height: 44px;
+  padding: 8px 12px;
+  place-items: center;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  cursor: pointer;
 }
 
 .msgImage {

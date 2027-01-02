@@ -90,6 +90,8 @@ export function buildDecisionLabels(t: UiCardsTranslate): DecisionCardLabels {
     selectHint: t("uiCards.decide.selectHint"),
     thenPrefix: t("uiCards.decide.thenPrefix"),
     imageLoadFailed: t("uiCards.decide.imageFailed"),
+    imageLoading: t("uiCards.loading"),
+    retry: t("uiCards.action.retry"),
     zoomDialogTitle: t("uiCards.compare.zoomTitle"),
     close: t("close"),
     previousOption: t("uiCards.compare.previousOption"),

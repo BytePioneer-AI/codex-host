@@ -816,7 +816,8 @@ export interface GroupAttachmentImageState {
 export function useGroupAttachmentImage(
   source: GroupAttachmentImageSource | null,
   options?: { readonly enabled?: boolean | undefined },
-): GroupAttachmentImageState {
+): GroupAttachmentImageState & { retry: () => void } {
+  const [attempt, setAttempt] = useState(0);
   const enabled = options?.enabled !== false;
   const roomId = source?.roomId;
   const attachmentId = source && "attachmentId" in source ? source.attachmentId : undefined;
@@ -876,16 +877,31 @@ export function useGroupAttachmentImage(
       controller.abort(createAbortError());
       release();
     };
-  }, [roomId, attachmentId, path, enabled]);
+  }, [roomId, attachmentId, path, enabled, attempt]);
 
+  const retry = () => {
+    if (normalizedSource === null) return;
+    const key = sourceKey(normalizedSource);
+    // Explicit retries bypass the per-image cooldown without disturbing other leases.
+    failedAt.delete(key);
+    const entry = cache.get(key);
+    if (entry && entry.url === state.url) {
+      cache.delete(key);
+      totalCachedBytes -= entry.bytes;
+      totalCachedDecodedBytes -= entry.decodedBytes;
+      retireEntry(entry);
+    }
+    setState({ url: undefined, status: "loading" });
+    setAttempt((current) => current + 1);
+  };
   if (normalizedSource === null) {
-    return { url: undefined, status: "idle" };
+    return { url: undefined, status: "idle", retry };
   }
   const liveCached = peekGroupAttachmentImage(normalizedSource);
   if (liveCached !== undefined && (state.url !== liveCached || state.status !== "ready")) {
-    return { url: liveCached, status: "ready" };
+    return { url: liveCached, status: "ready", retry };
   }
-  return state;
+  return { ...state, retry };
 }
 
 /** React hook leasing a full-resolution original RPC Group Chat image for standalone lightboxes. */

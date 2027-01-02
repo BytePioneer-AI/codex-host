@@ -105,6 +105,7 @@ function formatStandardLink(origin: string, token: string): string | null {
 
 export function EditPeerModal({
   peer,
+  liveRoute,
   localWeb,
   onClose,
   onSaved,
@@ -112,6 +113,7 @@ export function EditPeerModal({
   t,
 }: {
   peer: RemotePeerSummaryWithSsh;
+  liveRoute: RemotePeerSummaryWithSsh["route"];
   localWeb: boolean;
   onClose: () => void;
   onSaved: (updated: RemotePeerSummaryWithSsh) => void;
@@ -129,8 +131,9 @@ export function EditPeerModal({
   );
   const [colorTouched, setColorTouched] = useState(false);
   const [enabled, setEnabled] = useState(peer.enabled);
-  const [preferLan, setPreferLan] = useState(peer.preferLan ?? false);
-  const route = peer.route?.current;
+  const [lanOverride, setLanOverride] = useState<boolean>();
+  const preferLan = lanOverride ?? peer.preferLan ?? false;
+  const route = liveRoute?.current;
 
   const [savedExtensionNotifications, setSavedExtensionNotifications] = useState(
     peer.extensionNotifications ?? false,
@@ -410,8 +413,8 @@ export function EditPeerModal({
     name: trimmedName,
     enabled,
     ...(colorTouched ? { color } : {}),
-    ...(localWeb && initialIsRelayV2 && preferLan !== (peer.preferLan ?? false)
-      ? { preferLan }
+    ...(localWeb && initialIsRelayV2 && lanOverride !== undefined
+      ? { preferLan: lanOverride }
       : {}),
     ...(canEditExtensionNotifications && extensionNotifications !== savedExtensionNotifications
       ? { extensionNotifications }
@@ -1031,7 +1034,7 @@ export function EditPeerModal({
                 {route && (
                   <span className={css.hint} role="status">
                     {route === "lan"
-                      ? peer.route?.oldRelayStreams
+                      ? liveRoute?.oldRelayStreams
                         ? t("remotePeers.field.routeMixed")
                         : t("remotePeers.field.routeLan")
                       : route === "relay"
@@ -1044,7 +1047,7 @@ export function EditPeerModal({
                 checked={preferLan}
                 disabled={!localWeb || modalBusy || loadingEditable}
                 label={t("remotePeers.field.preferLan")}
-                onChange={setPreferLan}
+                onChange={setLanOverride}
               />
             </div>
           )}

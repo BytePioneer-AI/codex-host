@@ -88,6 +88,7 @@ interface Session {
 export class PeerLanRoute<T extends Session> {
   private socket?: WebSocket;
   private session?: T;
+  private activeOrigin?: string;
   private retry?: NodeJS.Timeout;
   private origins: string[] = [];
   private nodeId: string | undefined;
@@ -123,6 +124,15 @@ export class PeerLanRoute<T extends Session> {
     const origins = enabled ? lanCandidates(manifest, lanNetwork.interfaces()) : [];
     if (this.nodeId === record.nodeId && this.origins.join() === origins.join()) return;
     const wasActive = !!this.active;
+    if (
+      wasActive &&
+      this.nodeId === record.nodeId &&
+      this.activeOrigin &&
+      origins.includes(this.activeOrigin)
+    ) {
+      this.origins = origins;
+      return;
+    }
     this.reset();
     this.failures = 0;
     this.origins = origins;
@@ -152,7 +162,8 @@ export class PeerLanRoute<T extends Session> {
       delete this.socket;
       this.session?.close();
       delete this.session;
-      this.scheduleRetry(index);
+      delete this.activeOrigin;
+      this.scheduleRetry(this.origins.indexOf(origin));
       this.changed();
     });
     ws.once("open", () => {
@@ -191,6 +202,7 @@ export class PeerLanRoute<T extends Session> {
             return ws.terminate();
           clearTimeout(timeout);
           this.session = this.attach(ws, cipher);
+          this.activeOrigin = origin;
           this.failures = 0;
           this.changed();
         } catch {
@@ -211,6 +223,7 @@ export class PeerLanRoute<T extends Session> {
   private reset() {
     const ws = this.socket;
     delete this.socket;
+    delete this.activeOrigin;
     clearTimeout(this.retry);
     this.session?.close();
     delete this.session;

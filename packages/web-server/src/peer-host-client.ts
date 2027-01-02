@@ -933,7 +933,7 @@ export class PeerHostClient {
       this.manifestVerified = true;
       this.latencyMs = latencyMs;
       delete this.lastError;
-      if (before !== JSON.stringify(manifest)) this.changed(this.hostId);
+      if (this.record.preferLan || before !== JSON.stringify(manifest)) this.changed(this.hostId);
     } catch (e) {
       if (signal.aborted) return;
       if (

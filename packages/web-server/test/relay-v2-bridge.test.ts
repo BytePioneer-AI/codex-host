@@ -994,10 +994,20 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   t.after(() => lan.disconnect());
   const localAddress = "192.168.10.11";
   const remoteAddress = "192.168.10.12";
+  let onSubnet = true;
+  const advertised = [remoteAddress];
+  let heartbeat: () => void;
   const sockets: WebSocket[] = [];
   // Only virtualize IP addressing. Both transports use real TCP, WebSocket, authentication and mux.
   t.mock.method(lanNetwork, "interfaces", () => ({
-    en0: [{ address: localAddress, family: "IPv4", netmask: "255.255.255.0", internal: false }],
+    en0: [
+      {
+        address: onSubnet ? localAddress : "192.168.11.11",
+        family: "IPv4",
+        netmask: "255.255.255.0",
+        internal: false,
+      },
+    ],
   }));
   const connect = lanNetwork.connect;
   t.mock.method(lanNetwork, "connect", (url: URL) => {
@@ -1032,9 +1042,11 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
             hostname: "peer-v2-mac",
             nodeId: remoteNodeId,
             lanDirect: lan.enabled,
-            getShareOrigins: async () => [
-              { kind: "lan", origin: "http://" + remoteAddress + ":" + String(remotePort) },
-            ],
+            getShareOrigins: async () =>
+              advertised.map((address) => ({
+                kind: "lan" as const,
+                origin: "http://" + address + ":" + String(remotePort),
+              })),
           },
         );
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
@@ -1045,11 +1057,10 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
         res.write(
           `${JSON.stringify({ type: "hello", version: 1, cursor: { epoch: remoteEpoch, sequence: 1 }, reset: false })}\n`,
         );
-        const keepAlive = setInterval(() => {
-          if (!res.destroyed && !res.writableEnded) res.write("\n");
-        }, 500);
-        keepAlive.unref();
-        req.once("close", () => clearInterval(keepAlive));
+        // Trigger the normal background manifest refresh deterministically.
+        heartbeat = () => {
+          res.write("\n");
+        };
         return;
       }
       if (pathname === "/api/peer/v1/uploads") {
@@ -1163,6 +1174,7 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   const manager = new PeerHostManager(store, async () => [], events, {
     allowLoopback: true,
     localNodeId: "local-hub-node",
+    manifestRefreshIntervalMs: 0,
   });
   t.after(() => manager.close());
 
@@ -1274,14 +1286,41 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   allowLan = true;
   await until(() => sockets.at(-1)?.readyState === WebSocket.CLOSED);
   await get("relay");
-  await enable();
-  await waitLan();
+  await t.test("rediscovers LAN after joining the subnet with an unchanged manifest", async () => {
+    onSubnet = false;
+    const attempts = sockets.length;
+    await enable();
+    await get("relay");
+    assert.equal(sockets.length, attempts);
+    onSubnet = true;
+    heartbeat();
+    await waitLan();
+    assert.equal(sockets.length, attempts + 1);
+  });
   await get("lan");
   assert.equal(tunnel.diagnostics.oldRelayStreams, true);
   await echo(oldWs);
   for (const path of ["/api/peer/v1/terminals/mux", "/api/peer/v1/port-forward?port=8080"]) {
     const clientWs = await openWs(path);
     await echo(clientWs);
+    if (path.endsWith("/mux")) {
+      await t.test(
+        "keeps a live LAN terminal when the remote advertises another interface",
+        async () => {
+          const session = tunnel.lan.active;
+          assert.ok(session);
+          advertised.push("192.168.10.13");
+          heartbeat();
+          await until(() => peerClient.manifest?.shareOrigins?.length === 2);
+          assert.equal(tunnel.lan.active, session);
+          await echo(clientWs);
+          advertised.pop();
+          heartbeat();
+          await until(() => peerClient.manifest?.shareOrigins?.length === 1);
+          assert.equal(tunnel.lan.active, session);
+        },
+      );
+    }
     clientWs.close();
   }
   assert.deepEqual(wsPaths, ["relay", "lan", "lan"]);

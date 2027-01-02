@@ -390,6 +390,12 @@ export function RemotePeersPanel({
         const result = await fetchRemotePeers(peersApi, force, refreshLatest);
         if (seq !== loadSeqRef.current) return;
         setView({ kind: "ready", ...result });
+        setEditingPeer((snapshot) => {
+          if (snapshot?.transportKind !== "relay-v2") return snapshot;
+          const current = result.peers.find((item) => item.peerId === snapshot.peerId);
+          if (!current) return null;
+          return current.nodeId === snapshot.nodeId ? snapshot : current;
+        });
       } catch (cause) {
         if (seq !== loadSeqRef.current) return;
         if (adapter.isWebNotRunningError(cause)) {
@@ -408,24 +414,7 @@ export function RemotePeersPanel({
 
   useEffect(() => {
     if (cachedList !== undefined) {
-      setView({
-        kind: "ready",
-        peers: cachedList.peers,
-        ...(cachedList.localHostname !== undefined
-          ? { localHostname: cachedList.localHostname }
-          : {}),
-        ...(cachedList.localDefaultHostname !== undefined
-          ? { localDefaultHostname: cachedList.localDefaultHostname }
-          : {}),
-        ...(cachedList.localCustomName !== undefined
-          ? { localCustomName: cachedList.localCustomName }
-          : {}),
-        ...(cachedList.localPlatform ? { localPlatform: cachedList.localPlatform } : {}),
-        ...(cachedList.localVersion ? { localVersion: cachedList.localVersion } : {}),
-        ...(cachedList.latestVersion !== undefined
-          ? { latestVersion: cachedList.latestVersion }
-          : {}),
-      });
+      setView({ kind: "ready", ...cachedList });
       void loadPeers("silent");
     } else {
       void loadPeers("initial");
@@ -1493,7 +1482,9 @@ export function RemotePeersPanel({
       )}
       {editingPeer !== null && (
         <EditPeerModal
-          peer={peers.find((p) => p.peerId === editingPeer.peerId) ?? editingPeer}
+          key={editingPeer.nodeId ?? editingPeer.peerId}
+          peer={editingPeer}
+          liveRoute={peers.find((p) => p.peerId === editingPeer.peerId)?.route}
           localWeb={localWeb}
           eventSource={selfEventSource}
           t={t}

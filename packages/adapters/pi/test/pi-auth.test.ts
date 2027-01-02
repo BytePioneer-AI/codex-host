@@ -513,6 +513,72 @@ describe("Pi unified auth capability", () => {
     expect(capturedSignal?.aborted).toBe(true);
   });
 
+  it.each([
+    [
+      "https://localhost/callback?code=sentinel%2Bcode&state=sentinel-state#token=sentinel-token",
+      "sentinel+code sentinel-state sentinel-token",
+    ],
+    ["sentinel-code#sentinel-state", "sentinel-code sentinel-state"],
+    ["sentinel-code==#sentinel-state=", "sentinel-code== sentinel-state="],
+    ["code=sentinel-code#state=sentinel-state", "sentinel-code sentinel-state"],
+  ])(
+    "redacts individual components when Pi rejects a submitted callback (%#)",
+    async (input, echoed) => {
+      const dir = createTempDir();
+      const backend = makeFileBackend(path.join(dir, "auth.json"));
+      const runtime: PiModelRuntimeLike = {
+        getProviders: () => sampleProviders,
+        login: async (_id, _type, interaction) => {
+          const submitted = await interaction.prompt({ type: "manual_code", message: "Callback" });
+          throw new Error(`Rejected ${submitted} and ${echoed}`);
+        },
+        logout: async () => undefined,
+      };
+      const auth = createPiAuthCapability({
+        environment: { PI_CODING_AGENT_DIR: dir },
+        loadRuntime: async () => ({ backend, runtime }),
+      });
+      const started = await auth.handle({
+        harnessId,
+        action: "loginStart",
+        methodId: "oauth:anthropic",
+      });
+      const status = await auth.handle({
+        harnessId,
+        action: "loginSubmit",
+        loginId: started.activeLogin!.loginId,
+        input,
+      });
+      expect(status.activeLogin?.error).toContain("Rejected [redacted] and [redacted]");
+      expect(JSON.stringify(status)).not.toContain("sentinel");
+    },
+  );
+
+  it("preserves a rejected runtime OAuth request without exposing authorization headers", async () => {
+    const dir = createTempDir();
+    const backend = makeFileBackend(path.join(dir, "auth.json"));
+    const runtime: PiModelRuntimeLike = {
+      getProviders: () => sampleProviders,
+      login: async () => {
+        throw new TypeError("fetch failed", {
+          cause: new Error("EAI_AGAIN Authorization: Bearer sentinel"),
+        });
+      },
+      logout: async () => undefined,
+    };
+    const auth = createPiAuthCapability({
+      environment: { PI_CODING_AGENT_DIR: dir },
+      loadRuntime: async () => ({ backend, runtime }),
+    });
+    const status = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "oauth:anthropic",
+    });
+    expect(status.activeLogin?.error).toMatch(/EAI_AGAIN.*Network Proxy/u);
+    expect(JSON.stringify(status)).not.toContain("sentinel");
+  });
+
   it("returns a clear non-crashing error when Pi is not an npm installation", async () => {
     const dir = createTempDir();
     const auth = createPiAuthCapability({

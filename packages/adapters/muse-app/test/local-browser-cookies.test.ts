@@ -353,6 +353,73 @@ describe("Meta Muse local browser cookie auto-reuse and fallback", () => {
     expect(reimported.accounts[0]?.email).toBe("ff@muse.test");
   });
 
+  it.each([MUSE_IMPORT_LOCAL_BROWSER_METHOD_ID, MUSE_COOKIE_METHOD_ID])(
+    "preserves network failures for %s without echoing individual cookie values",
+    async (methodId) => {
+      const root = await makeTempDir();
+      await createFirefoxCookiesDb({
+        profilesRoot: root,
+        cookies: [{ host: ".muse.ai", name: "hatch_sess", value: "sentinel-session" }],
+      });
+      const adapter = new MuseAppAdapter({
+        browserExecutable: null,
+        localBrowserDiscovery: { cdpPorts: [], firefoxProfilesRoots: [root], chromiumTargets: [] },
+        fetch: async () => {
+          throw new TypeError("fetch failed", {
+            cause: new Error("getaddrinfo ENOTFOUND sentinel-session"),
+          });
+        },
+      });
+      adapters.push(adapter);
+      const login = adapter.auth.handle({
+        harnessId: MUSE_APP_HARNESS_ID,
+        action: "loginStart",
+        methodId,
+        ...(methodId === MUSE_COOKIE_METHOD_ID
+          ? { secrets: { cookies: "hatch_sess=sentinel-session" } }
+          : {}),
+      });
+      await expect(login).rejects.toThrow(/ENOTFOUND.*Network Proxy/u);
+      await expect(login).rejects.not.toThrow(/sentinel|rejected the session/u);
+      expect(await adapter.auth.getActiveCredential()).toBeNull();
+    },
+  );
+
+  it.each([MUSE_IMPORT_LOCAL_BROWSER_METHOD_ID, MUSE_COOKIE_METHOD_ID])(
+    "aborts pending %s verification on disposal and ignores late session success",
+    async (methodId) => {
+      const root = await makeTempDir();
+      await createFirefoxCookiesDb({
+        profilesRoot: root,
+        cookies: [{ host: ".muse.ai", name: "hatch_sess", value: "sentinel-session" }],
+      });
+      const session = Promise.withResolvers<Response>();
+      const verifying = Promise.withResolvers<AbortSignal>();
+      const adapter = new MuseAppAdapter({
+        browserExecutable: null,
+        localBrowserDiscovery: { cdpPorts: [], firefoxProfilesRoots: [root], chromiumTargets: [] },
+        fetch: async (url, init) => {
+          if (url.endsWith("/api/auth/check")) return Response.json({ ok: true });
+          verifying.resolve(init!.signal!);
+          return session.promise;
+        },
+      });
+      adapters.push(adapter);
+      const login = adapter.auth.handle({
+        harnessId: MUSE_APP_HARNESS_ID,
+        action: "loginStart",
+        methodId,
+        secrets: { cookies: "hatch_sess=sentinel-session" },
+      });
+      const signal = await verifying.promise;
+      await adapter.auth.dispose();
+      session.resolve(Response.json({ authenticated: true }));
+      await expect(login).rejects.toThrow();
+      expect(signal.aborted).toBe(true);
+      expect(await adapter.auth.getActiveCredential()).toBeNull();
+    },
+  );
+
   it("smoothly falls back to authenticationRequired when discovered cookies fail live verification", async () => {
     const dir = await makeTempDir();
     const server = await startMockServer();

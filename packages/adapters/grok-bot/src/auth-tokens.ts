@@ -2,6 +2,8 @@
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
+import { SanitizedAuthError } from "@codexhost/harness-adapter";
+
 import { GROK_API_BASE } from "./checksum.js";
 
 export const SAND_CLIENT_ID = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
@@ -248,19 +250,25 @@ export async function exchangeGrokUserApiKey(
   const base = (options.apiBaseUrl ?? GROK_API_BASE).replace(/\/+$/u, "");
   const doFetch = options.fetchImpl ?? fetch;
   const deadline = AbortSignal.timeout(25_000);
-  const res = await doFetch(`${base}/auth/exchange_user_api_key`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json",
-      authorization: `Bearer ${apiKey.trim()}`,
-    },
-    body: JSON.stringify({}),
-    signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
-  });
-  if (!res.ok) return null;
-  const body = await res.json().catch(() => null);
-  return parseSandTokens(body);
+  const target = `${base}/auth/exchange_user_api_key`;
+  try {
+    const res = await doFetch(target, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        authorization: `Bearer ${apiKey.trim()}`,
+      },
+      body: JSON.stringify({}),
+      signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
+    });
+    if (res.status === 407) throw new Error("Proxy authentication required (HTTP 407)");
+    if (!res.ok) return null;
+    return parseSandTokens(await res.json());
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw new SanitizedAuthError(error, { target, extraSecrets: [apiKey] });
+  }
 }
 
 /**
@@ -330,7 +338,7 @@ export async function parseGrokCredentialInput(
     .replace(/^Bearer\s+/iu, "")
     .trim();
   if (cleanKey && !cleanKey.startsWith("eyJ") && !/\s/u.test(cleanKey)) {
-    const exchanged = await exchangeGrokUserApiKey(cleanKey, options).catch(() => null);
+    const exchanged = await exchangeGrokUserApiKey(cleanKey, options);
     if (exchanged?.accessToken) return enrich(exchanged);
   }
 

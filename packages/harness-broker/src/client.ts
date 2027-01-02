@@ -48,7 +48,9 @@ import {
   type HarnessId,
   harnessAccountSnapshotSchema,
   type HarnessAccountSnapshot,
-  harnessAuthStatusSchema,
+  harnessAdapterAuthStatusSchema,
+  harnessAuthDiagnosticSchema,
+  type HarnessAuthDiagnostic,
   type HarnessAuthParams,
   type HarnessAuthStatus,
   accountCreditsSnapshotSchema,
@@ -81,6 +83,7 @@ import {
   harnessBrokerHelloValueSchema,
   harnessBrokerServerFrameSchema,
   type HarnessBrokerDescriptorV1,
+  type HarnessBrokerError,
   type HarnessBrokerMethod,
 } from "./protocol.js";
 import {
@@ -235,8 +238,15 @@ class BrokerRequestNotDeliveredError extends Error {}
 
 /** The broker replied cleanly with a framed RPC error; the connection itself remains healthy. */
 class BrokerResponseError extends Error {
-  constructor(readonly brokerError: { code: string; message: string; retryable: boolean }) {
+  readonly authDiagnostic?: HarnessAuthDiagnostic | undefined;
+
+  constructor(
+    readonly brokerError: HarnessBrokerError,
+    value: unknown,
+  ) {
     super(brokerError.message);
+    if (value !== undefined)
+      this.authDiagnostic = harnessAuthDiagnosticSchema.safeParse(value).data;
   }
 }
 
@@ -578,13 +588,15 @@ class BrokerConnection {
       pending.reject(new BrokerRetiringError(frame.error.message));
     else if (frame.error?.code === HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE)
       pending.reject(
-        Object.assign(new BrokerResponseError(frame.error), {
+        Object.assign(new BrokerResponseError(frame.error, frame.value), {
           code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
         }),
       );
     else
       pending.reject(
-        frame.error ? new BrokerResponseError(frame.error) : new Error("Broker request failed"),
+        frame.error
+          ? new BrokerResponseError(frame.error, frame.value)
+          : new Error("Broker request failed"),
       );
   }
 
@@ -1077,7 +1089,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
             ? BROKER_AUTH_MUTATION_TIMEOUT_MS
             : HARNESS_BROKER_REQUEST_TIMEOUT_MS;
           const value = await this.#request("adapter.auth.handle", params, idempotent, timeoutMs);
-          const status = harnessAuthStatusSchema.parse(value);
+          const status = harnessAdapterAuthStatusSchema.parse(value);
           if (
             params.action === "switchAccount" ||
             params.action === "logout" ||

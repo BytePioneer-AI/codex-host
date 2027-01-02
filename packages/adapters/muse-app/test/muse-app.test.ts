@@ -257,6 +257,40 @@ describe("Meta Muse HarnessAdapter, Auth, Session, Approvals & Import", () => {
     expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps browser login pending through 401/403 and transient network errors during 2FA", async () => {
+    const responses = [401, 403, 401, 403, 0, 200];
+    const { adapter } = await setup({
+      adapter: {
+        browserPollIntervalMs: 10,
+        launchBrowserSession: async () => ({
+          cookies: async () => ({ hatch_sess: "fixture" }),
+          close: async () => undefined,
+        }),
+        fetch: async () => {
+          const status = responses.shift() ?? 200;
+          if (!status) throw new TypeError("fetch failed");
+          return Response.json(
+            status === 200 ? { ok: true, viewerId: "viewer" } : { message: "pending" },
+            { status },
+          );
+        },
+      },
+    });
+    const started = await adapter.auth.handle({
+      harnessId: MUSE_APP_HARNESS_ID,
+      action: "loginStart",
+      methodId: MUSE_BROWSER_METHOD_ID,
+    });
+    await vi.waitFor(async () => {
+      const status = await adapter.auth.handle({
+        harnessId: MUSE_APP_HARNESS_ID,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(status.activeLogin?.state).toBe("succeeded");
+    });
+  });
+
   it("enforces 4-tier risk circuit breakers including 2-strike needs_login threshold", async () => {
     const { server, adapter } = await setup();
     await adapter.auth.handle({

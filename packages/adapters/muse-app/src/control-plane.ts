@@ -3,6 +3,8 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 
+import { SanitizedAuthError } from "@codexhost/harness-adapter";
+
 import {
   MuseProtocolError,
   MuseRiskGuard,
@@ -60,6 +62,9 @@ function firstNonEmpty(...values: unknown[]): string | undefined {
   return undefined;
 }
 
+/** Cookie verification exhausted its transport or gateway retries. */
+export class MuseVerificationNetworkError extends SanitizedAuthError {}
+
 export class MuseControlPlane {
   readonly #baseUrl: string;
   readonly #fetch: MuseFetch;
@@ -105,6 +110,9 @@ export class MuseControlPlane {
       );
     }
 
+    const secrets = options?.cookieOverride
+      ? [cookieHeader, ...cookieHeader.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1))]
+      : [cookieHeader];
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (attempt > 0) await delay(250 * attempt, undefined, { signal });
@@ -124,14 +132,22 @@ export class MuseControlPlane {
         if (method === "POST") {
           headers["Content-Type"] = "application/json";
         }
+        const deadline = options?.cookieOverride ? AbortSignal.timeout(15_000) : undefined;
+        const requestSignal =
+          deadline && signal ? AbortSignal.any([signal, deadline]) : (deadline ?? signal);
         const response = await this.#fetch(`${this.#baseUrl}${pathname}`, {
           method,
           headers,
           ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
-          ...(signal ? { signal } : {}),
+          ...(requestSignal ? { signal: requestSignal } : {}),
         });
 
-        const rawText = await response.text().catch(() => "");
+        const rawText = options?.cookieOverride
+          ? await response.text()
+          : await response.text().catch(() => "");
+        if (options?.cookieOverride && response.status === 407) {
+          throw new Error("Proxy authentication required (HTTP 407)");
+        }
         let parsed: Record<string, unknown> = {};
         if (rawText.trim()) {
           try {
@@ -162,9 +178,10 @@ export class MuseControlPlane {
           const summaryParts = [codeDetail, reasonDetail].filter(
             (part, idx, arr): part is string => Boolean(part) && arr.indexOf(part) === idx,
           );
-          const sanitizedDetail = sanitizeMuseDiagnostic(summaryParts.join(" / "), [
-            cookieHeader,
-          ]).slice(0, 120);
+          const sanitizedDetail = sanitizeMuseDiagnostic(summaryParts.join(" / "), secrets).slice(
+            0,
+            120,
+          );
           const statusSuffix = sanitizedDetail
             ? `HTTP ${response.status}: ${sanitizedDetail}`
             : `HTTP ${response.status}`;
@@ -201,10 +218,8 @@ export class MuseControlPlane {
           });
         }
 
-        if (
-          (response.status === 502 || response.status === 503 || response.status === 504) &&
-          attempt < 2
-        ) {
+        const gatewayFailure = [502, 503, 504].includes(response.status);
+        if (gatewayFailure && attempt < 2) {
           lastError = new MuseProtocolError(`${pathname}: HTTP ${response.status}`, "http", {
             status: response.status,
             retryable: true,
@@ -213,10 +228,11 @@ export class MuseControlPlane {
         }
 
         if (!response.ok) {
-          const detail = sanitizeMuseDiagnostic(
-            firstNonEmpty(parsed.error, parsed.message, rawText) ?? "",
-            [cookieHeader],
-          ).slice(0, 160);
+          const reason = firstNonEmpty(parsed.error, parsed.message, rawText) ?? "";
+          if (gatewayFailure && options?.cookieOverride) {
+            throw new Error(`HTTP ${response.status} ${reason}`);
+          }
+          const detail = sanitizeMuseDiagnostic(reason, secrets).slice(0, 160);
           throw new MuseProtocolError(
             `${pathname}: HTTP ${response.status}${detail ? ` ${detail}` : ""}`,
             "http",
@@ -236,6 +252,14 @@ export class MuseControlPlane {
           continue;
         }
         if (attempt >= 2) {
+          if (options?.cookieOverride) {
+            throw new MuseVerificationNetworkError(error, {
+              target: this.#baseUrl + pathname,
+              extraSecrets: secrets,
+              redact: sanitizeMuseDiagnostic,
+              fallback: "Network request failed",
+            });
+          }
           throw new MuseProtocolError(
             sanitizeMuseDiagnostic(
               error instanceof Error ? error.message : `${pathname}: network failure`,
@@ -274,7 +298,9 @@ export class MuseControlPlane {
     const email = firstNonEmpty(user.email, data.email);
     const name = firstNonEmpty(user.name, user.display_name, data.name, data.display_name);
     const authenticated =
-      data.authenticated === true || data.ok === true || Boolean(viewerId || email || name);
+      data.authenticated !== false &&
+      data.ok !== false &&
+      (data.authenticated === true || data.ok === true || Boolean(viewerId || email || name));
     return {
       viewerId,
       ...(email ? { email } : {}),
@@ -299,12 +325,15 @@ export class MuseControlPlane {
     const session = await this.readSession(signal, {
       cookieOverride: cookieHeader,
       skipRiskCheck: true,
-    }).catch(() => ({ viewerId: auth.viewerId, authenticated: true }) as MuseSessionProfile);
-    return {
-      ...session,
-      viewerId: session.viewerId || auth.viewerId,
-      authenticated: true,
-    };
+    });
+    if (!session.authenticated) {
+      throw new MuseProtocolError(
+        "Meta Muse /api/session rejected the provided cookies.",
+        "signed_out",
+        { status: 401, riskLevel: "needs_login", retryable: false },
+      );
+    }
+    return { ...session, viewerId: session.viewerId || auth.viewerId };
   }
 
   async wake(signal?: AbortSignal, vmId?: string): Promise<void> {

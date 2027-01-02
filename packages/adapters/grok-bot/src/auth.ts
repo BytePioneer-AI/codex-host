@@ -9,18 +9,21 @@ import {
   createAuthSlotStore,
   parseHarnessAccountBalance,
   parseHarnessAccountCredits,
+  SanitizedAuthError,
+  authErrorFields,
   type AuthSlotIndex,
   type AuthSlotMetadata,
   type AuthSlotStore,
   type HarnessAuthCapability,
 } from "@codexhost/harness-adapter";
 import {
-  harnessAuthStatusSchema,
+  harnessAdapterAuthStatusSchema,
   harnessIdSchema,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
+  type HarnessAuthDiagnostic,
   type HarnessAuthMethod,
   type HarnessAuthParams,
   type HarnessAuthStatus,
@@ -39,7 +42,7 @@ import {
   tokenExpiresAtMs,
   type GrokSandTokens,
 } from "./auth-tokens.js";
-import { GROK_API_BASE, createGrokMachineId } from "./checksum.js";
+import { GROK_API_BASE, GROK_SERVICE, createGrokMachineId } from "./checksum.js";
 import { GrokConnectClient } from "./connect-client.js";
 import { sanitizeGrokDiagnostic } from "./errors.js";
 import {
@@ -211,6 +214,12 @@ export interface GrokBotAuthOptions {
   readonly localDesktopDiscovery?: LocalDesktopDiscoveryOptions | undefined;
 }
 
+type PkceLoginSnapshot = HarnessAuthActiveLogin & { authDiagnostic?: HarnessAuthDiagnostic };
+
+function redactGrokAuthError(value: string): string {
+  return sanitizeGrokDiagnostic(value, 8000) ?? "";
+}
+
 interface ActivePkceLogin {
   readonly loginId: string;
   readonly methodId: string;
@@ -220,7 +229,7 @@ interface ActivePkceLogin {
   readonly abortController: AbortController;
   readonly startedRevision: number;
   state: HarnessAuthActiveLogin["state"];
-  error?: string | undefined;
+  error?: SanitizedAuthError;
   finished: Promise<void>;
 }
 
@@ -264,7 +273,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
   #cachedActiveSlotIdLoaded = false;
   #credentialRevision = 0;
   #activeLogin: ActivePkceLogin | null = null;
-  #lastTerminalLogin: HarnessAuthActiveLogin | null = null;
+  #lastTerminalLogin: PkceLoginSnapshot | null = null;
   #refreshInFlight: {
     slotId: string;
     revision: number;
@@ -643,13 +652,30 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
     return this.#store ? this.#store.withLock(writeOp) : writeOp();
   }
 
-  async #verifyLiveness(tokens: GrokSandTokens, machineId: string): Promise<void> {
+  async #verifyLiveness(
+    tokens: GrokSandTokens,
+    machineId: string,
+    params?: HarnessAuthParams,
+  ): Promise<void> {
     const client = new GrokConnectClient({
       baseUrl: this.#apiBaseUrl,
       auth: { accessToken: tokens.accessToken, teamId: tokens.selectedTeamId, machineId },
       fetchImpl: this.#fetchImpl,
     });
-    await client.listAgents({ includeTeamAgents: true });
+    try {
+      await client.listAgents({ includeTeamAgents: true });
+    } catch (error) {
+      const context =
+        params?.action === "loginStart" && params.methodId === GROK_BOT_SECRET_METHOD_ID
+          ? "Grok Bot credential verification failed before saving"
+          : "Local Grok Bot Desktop credential verification failed";
+      throw new SanitizedAuthError(new Error(context, { cause: error }), {
+        params,
+        redact: redactGrokAuthError,
+        target: `${this.#apiBaseUrl}/${GROK_SERVICE}/ListGrokBotAgents`,
+        extraSecrets: [tokens.accessToken, tokens.refreshToken],
+      });
+    }
   }
 
   async #saveVerifiedSlot(
@@ -745,7 +771,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
     this.#onCredentialChanged?.();
   }
 
-  #activeLoginSnapshot(): HarnessAuthActiveLogin | undefined {
+  #activeLoginSnapshot(): PkceLoginSnapshot | undefined {
     if (!this.#activeLogin) return undefined;
     return {
       loginId: this.#activeLogin.loginId,
@@ -759,11 +785,11 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
         en: "Approve Grok Bot sign-in in your browser, then return here. Connection will finish automatically.",
         "zh-CN": "请在浏览器中确认 Grok Bot 授权后返回此页面，连接将自动完成。",
       },
-      ...(this.#activeLogin.error ? { error: this.#activeLogin.error } : {}),
+      ...authErrorFields(this.#activeLogin.error),
     };
   }
 
-  async #buildStatus(activeLogin?: HarnessAuthActiveLogin): Promise<HarnessAuthStatus> {
+  async #buildStatus(activeLogin?: PkceLoginSnapshot): Promise<HarnessAuthStatus> {
     let slots: AuthSlotMetadata[];
     let activeSlotId: string | undefined;
     if (this.#store) {
@@ -807,7 +833,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
       };
     });
 
-    return harnessAuthStatusSchema.parse({
+    return harnessAdapterAuthStatusSchema.parse({
       harnessId: GROK_BOT_HARNESS_ID,
       mode: "single-slot",
       authenticated: Boolean(activeSlotId),
@@ -815,6 +841,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
       accounts,
       methods: [...GROK_BOT_AUTH_METHODS],
       ...(activeLogin ? { activeLogin } : {}),
+      ...(activeLogin?.authDiagnostic ? { authDiagnostic: activeLogin.authDiagnostic } : {}),
     });
   }
 
@@ -860,18 +887,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
     }
 
     const machineId = createGrokMachineId();
-    try {
-      await this.#verifyLiveness(discovered.credential.tokens, machineId);
-    } catch (error) {
-      const detail = sanitizeGrokDiagnostic(
-        error instanceof Error ? error.message : String(error),
-        200,
-        [discovered.credential.tokens.accessToken, discovered.credential.tokens.refreshToken],
-      );
-      throw new Error(
-        `Local Grok Bot Desktop credential verification failed${detail ? `: ${detail}` : ""}`,
-      );
-    }
+    await this.#verifyLiveness(discovered.credential.tokens, machineId, params);
 
     sharedState.rejectedReason = null;
     this.#lastDiscoveryFailureReason = null;
@@ -906,18 +922,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
     }
 
     const machineId = createGrokMachineId();
-    try {
-      await this.#verifyLiveness(tokens, machineId);
-    } catch (error) {
-      const detail = sanitizeGrokDiagnostic(
-        error instanceof Error ? error.message : String(error),
-        200,
-        [rawCredential, tokens.accessToken, tokens.refreshToken],
-      );
-      throw new Error(
-        `Grok Bot credential verification failed before saving${detail ? `: ${detail}` : ""}`,
-      );
-    }
+    await this.#verifyLiveness(tokens, machineId, params);
 
     await this.#saveVerifiedSlot(tokens, {
       addAsNewSlot: Boolean(params.addAsNewSlot),
@@ -958,6 +963,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
   async #pollPkceLogin(login: ActivePkceLogin, uuid: string, verifier: string): Promise<void> {
     const signal = login.abortController.signal;
     let consecutiveErrors = 0;
+    const target = `${this.#apiBaseUrl}/auth/poll`;
 
     try {
       for (let attempt = 0; attempt < this.#pollMaxAttempts; attempt += 1) {
@@ -972,7 +978,7 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
         if (signal.aborted || this.#disposed) return;
 
         try {
-          const url = `${this.#apiBaseUrl}/auth/poll?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(verifier)}`;
+          const url = `${target}?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(verifier)}`;
           const res = await this.#fetchImpl(url, {
             method: "GET",
             headers: { accept: "application/json" },
@@ -982,13 +988,14 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
             consecutiveErrors = 0;
             continue;
           }
-          if (!res.ok) {
-            consecutiveErrors += 1;
-            if (consecutiveErrors >= 5) throw new Error(`PKCE auth poll failed (${res.status})`);
-            continue;
-          }
+          if (!res.ok) throw new Error(`PKCE auth poll failed (HTTP ${res.status})`);
+          const tokens = parseSandTokens(
+            await res.json().catch((error) => {
+              if (error instanceof SyntaxError) return null;
+              throw error;
+            }),
+          );
           consecutiveErrors = 0;
-          const tokens = parseSandTokens(await res.json().catch(() => null));
           if (!tokens) continue;
 
           await this.#saveVerifiedSlot(tokens, {
@@ -1003,16 +1010,19 @@ export class GrokBotAuthManager implements HarnessAuthCapability {
         } catch (error) {
           if (signal.aborted || this.#disposed) return;
           consecutiveErrors += 1;
-          if (consecutiveErrors >= 5) throw error;
+          if (consecutiveErrors >= 5 || attempt + 1 === this.#pollMaxAttempts) throw error;
         }
       }
       throw new Error("Grok Bot PKCE login timed out");
     } catch (error) {
       if (signal.aborted || this.#disposed) return;
       login.state = "failed";
-      login.error =
-        sanitizeGrokDiagnostic(error instanceof Error ? error.message : String(error), 240) ??
-        "Grok Bot PKCE login failed";
+      login.error = new SanitizedAuthError(error, {
+        target,
+        extraSecrets: [uuid, verifier],
+        fallback: "Grok Bot PKCE login failed",
+        redact: redactGrokAuthError,
+      });
       this.#lastTerminalLogin = this.#activeLoginSnapshot() ?? null;
       if (this.#activeLogin === login) this.#activeLogin = null;
     }

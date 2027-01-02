@@ -3,9 +3,14 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type { HarnessAuthCapability, HarnessCredentialImports } from "@codexhost/harness-adapter";
 import {
-  harnessAuthStatusSchema,
+  authErrorFields,
+  SanitizedAuthError,
+  type HarnessAuthCapability,
+  type HarnessCredentialImports,
+} from "@codexhost/harness-adapter";
+import {
+  harnessAdapterAuthStatusSchema,
   harnessIdSchema,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
@@ -149,6 +154,7 @@ interface PendingPrompt {
 
 interface ActivePiOAuthLogin {
   loginId: string;
+  redactionSecrets: string[];
   methodId: string;
   providerId: string;
   primitive: "browser-oauth" | "device-code";
@@ -160,7 +166,7 @@ interface ActivePiOAuthLogin {
   canSubmitCallback: boolean;
   instructions?: string;
   expiresAt?: string;
-  error?: string;
+  error?: string | SanitizedAuthError;
   pendingPrompt: PendingPrompt | null;
   readyResolve?: () => void;
   submitSettleResolve?: (() => void) | undefined;
@@ -189,10 +195,32 @@ function safeHttpUrl(value: string | undefined): string | undefined {
   }
 }
 
-function sanitizeErrorMessage(error: unknown, fallback: string): string {
-  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  const cleaned = raw.replace(/\s+/gu, " ").trim();
-  return clampString(cleaned || fallback, 1024);
+// Pi providers may echo just the decoded code or state after consuming a callback.
+function submittedLoginSecrets(input: string): string[] {
+  const secrets = new Set([input]);
+  const url = URL.parse(input);
+  const sections = url ? [url.search.slice(1), url.hash.slice(1)] : input.split("#");
+  for (const section of sections) {
+    for (const field of section.split("&")) {
+      // A bare code or state may contain trailing "=" padding.
+      if (field.length >= 3) secrets.add(field);
+      const value = field.slice(field.indexOf("=") + 1);
+      if (value.length >= 3) secrets.add(value);
+    }
+    for (const value of new URLSearchParams(section).values()) {
+      if (value.length >= 3) secrets.add(value);
+    }
+  }
+  return [...secrets];
+}
+
+function loginError(
+  error: unknown,
+  fallback: string,
+  params?: HarnessAuthParams,
+  extraSecrets: readonly string[] = [],
+): SanitizedAuthError {
+  return new SanitizedAuthError(error, { fallback, params, extraSecrets, maxLength: 1024 });
 }
 
 /** Locally extracts only an email label from a JWT access token without exposing token contents. */
@@ -411,7 +439,7 @@ function buildPiMethods(providers: readonly PiProviderDescriptor[]): HarnessAuth
 function buildActiveLoginSnapshot(
   session: ActivePiOAuthLogin,
   overrideState?: HarnessAuthActiveLogin["state"],
-  overrideError?: string,
+  overrideError?: string | SanitizedAuthError,
 ): HarnessAuthActiveLogin {
   const state = overrideState ?? session.state;
   const error = overrideError ?? session.error;
@@ -426,7 +454,7 @@ function buildActiveLoginSnapshot(
     ...(session.canSubmitCallback ? { canSubmitCallback: true } : {}),
     ...(session.instructions ? { instructions: session.instructions } : {}),
     ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
-    ...(error ? { error: clampString(error, 1024) } : {}),
+    ...(error ? { error: typeof error === "string" ? error : error.message } : {}),
   };
 }
 
@@ -470,6 +498,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
     const current = activeLogin;
     if (!current) return;
     activeLogin = null;
+    current.redactionSecrets = [];
     clearTimeout(current.timer);
     if (current.pendingPrompt) {
       const pending = current.pendingPrompt;
@@ -555,8 +584,9 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
   const buildStatus = async (overrides?: {
     loaded?: { backend: PiAuthStorageBackend; runtime: PiModelRuntimeLike };
     activeLogin?: HarnessAuthActiveLogin;
-    error?: string;
+    error?: string | SanitizedAuthError;
   }): Promise<HarnessAuthStatus> => {
+    const secrets = activeLogin?.redactionSecrets;
     try {
       const loaded = overrides?.loaded ?? (await loadRuntime());
       const providers = loaded.runtime.getProviders();
@@ -564,7 +594,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
       const methods = buildPiMethods(providers);
       const activeAccount = accounts[0];
 
-      return harnessAuthStatusSchema.parse({
+      return harnessAdapterAuthStatusSchema.parse({
         harnessId: piHarnessId,
         mode: "coexistence",
         authenticated: accounts.length > 0,
@@ -572,18 +602,19 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         accounts,
         methods,
         ...(overrides?.activeLogin ? { activeLogin: overrides.activeLogin } : {}),
-        ...(overrides?.error ? { error: clampString(overrides.error, 1024) } : {}),
+        ...authErrorFields(overrides?.error),
       });
     } catch (error) {
-      const message = overrides?.error ?? sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR);
-      return harnessAuthStatusSchema.parse({
+      const message =
+        overrides?.error ?? loginError(error, PI_AUTH_INSTALLATION_ERROR, undefined, secrets);
+      return harnessAdapterAuthStatusSchema.parse({
         harnessId: piHarnessId,
         mode: "coexistence",
         authenticated: false,
         accounts: [],
         methods: [],
         ...(overrides?.activeLogin ? { activeLogin: overrides.activeLogin } : {}),
-        error: clampString(message, 1024),
+        ...authErrorFields(message),
       });
     }
   };
@@ -596,7 +627,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
 
     async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
       if (disposed) {
-        return harnessAuthStatusSchema.parse({
+        return harnessAdapterAuthStatusSchema.parse({
           harnessId: piHarnessId,
           mode: "coexistence",
           authenticated: false,
@@ -629,11 +660,11 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           loaded = await loadRuntime(methodId);
         } catch (error) {
           return buildStatus({
-            error: sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR),
+            error: loginError(error, PI_AUTH_INSTALLATION_ERROR, params),
           });
         }
         if (disposed) {
-          return harnessAuthStatusSchema.parse({
+          return harnessAdapterAuthStatusSchema.parse({
             harnessId: piHarnessId,
             mode: "coexistence",
             authenticated: false,
@@ -690,7 +721,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           } catch (error) {
             return buildStatus({
               loaded,
-              error: sanitizeErrorMessage(error, `Failed to save API key for '${providerId}'`),
+              error: loginError(error, `Failed to save API key for '${providerId}'`, params),
             });
           }
         }
@@ -714,6 +745,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
 
         const session: ActivePiOAuthLogin = {
           loginId: randomUUID(),
+          redactionSecrets: Object.values(params.secrets ?? {}),
           methodId,
           providerId,
           primitive: "browser-oauth",
@@ -726,6 +758,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
             if (activeLogin === session) {
               session.state = "failed";
               session.error = "Pi OAuth sign-in timed out";
+              session.redactionSecrets = [];
               controller.abort();
               session.readyResolve?.();
               session.submitSettleResolve?.();
@@ -825,8 +858,10 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
             }
             session.canSubmitCode = false;
             session.canSubmitCallback = false;
+            if (controller.signal.aborted) return;
             session.state = "succeeded";
             options.onMutated?.();
+            session.redactionSecrets = [];
             session.readyResolve?.();
             session.submitSettleResolve?.();
           })
@@ -840,11 +875,14 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
             session.canSubmitCallback = false;
             if (activeLogin === session && !controller.signal.aborted) {
               session.state = "failed";
-              session.error = sanitizeErrorMessage(
+              session.error = loginError(
                 error,
                 `Pi OAuth sign-in failed for '${providerId}'`,
+                undefined,
+                session.redactionSecrets,
               );
             }
+            session.redactionSecrets = [];
             session.readyResolve?.();
             session.submitSettleResolve?.();
           });
@@ -920,6 +958,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         current.canSubmitCode = false;
         current.canSubmitCallback = false;
         pending.cleanup();
+        current.redactionSecrets.push(...submittedLoginSecrets(params.input));
         pending.resolve(params.input);
 
         const settleTimer = setTimeout(() => current.submitSettleResolve?.(), submitSettleWaitMs);
@@ -986,10 +1025,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           return await buildStatus();
         } catch (error) {
           return buildStatus({
-            error: sanitizeErrorMessage(
-              error,
-              `Failed to remove imported Pi account '${ownedImportName}'`,
-            ),
+            error: loginError(error, `Failed to remove imported Pi account '${ownedImportName}'`),
           });
         }
       }
@@ -1002,11 +1038,11 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         loaded = await loadRuntime();
       } catch (error) {
         return buildStatus({
-          error: sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR),
+          error: loginError(error, PI_AUTH_INSTALLATION_ERROR),
         });
       }
       if (disposed) {
-        return harnessAuthStatusSchema.parse({
+        return harnessAdapterAuthStatusSchema.parse({
           harnessId: piHarnessId,
           mode: "coexistence",
           authenticated: false,
@@ -1024,10 +1060,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
       } catch (error) {
         return buildStatus({
           loaded,
-          error: sanitizeErrorMessage(
-            error,
-            `Failed to sign out of Pi provider '${logoutTargetId}'`,
-          ),
+          error: loginError(error, `Failed to sign out of Pi provider '${logoutTargetId}'`),
         });
       }
     },

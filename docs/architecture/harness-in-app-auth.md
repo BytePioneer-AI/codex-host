@@ -14,6 +14,12 @@
 - **Broker 透传（`packages/harness-broker`）**：`adapter.auth.handle` 独立于会话串行队列执行，不阻塞流式 Turn；`activeAuthLogins` 纳入 Broker `busy()` 判定；客户端断开或 Broker 关闭时自动取消未完成登录并调用 `auth.dispose()`。
 - **共享设置 UI（`packages/renderer-extension/src/settings/`）**：在「Agent 与引擎」Inspector（`authenticationRequired`、`configurationRequired`、`credentialAccessRequired` 与 `ready` 状态）及「账号与额度」设置页统一挂载，自动响应 `hideEmails` 隐私脱敏开关，并以 `Document` 级缓存保留跨页签切换时的进行中 `loginId`。Codex 在「+ 添加账号」弹窗中排在外部 Harness 之前；活跃 Codex 登录态真正变化时，Standalone Web 与控制台自动无重载更新，Codex Desktop 通过宿主回调触发窗口重载（休眠槽增删与外部 Harness 变更不触发重载）。
 
+## 登录失败诊断
+
+Adapter 和 Broker 在生成错误提示前，通过 `@codexhost/harness-adapter` 展开并脱敏异常链。Pi 和 OpenCode 在 OAuth 登录期间用已提交的表单值和验证码脱敏异步错误，登录结束、取消或销毁后清除这些值。连接、代理和 TLS 等网络故障会附带[网络代理](../product/network-proxy.md)排查提示。修改代理设置后，等本地任务完成再重启 Host。
+
+Host 在收到异常或失败状态时将 `Harness auth failed` 写入 `logs/host-runtime-<pid>.log`。同一登录的失败终态只记录一次。轮询时，同一 Harness 连续返回相同的状态错误也只记录一次，包括等待登录期间。错误消失或登录会话变化后重新计数。日志包含 Harness、操作、可用的登录方式和目标、脱敏错误链及当前生效的代理来源和地址。诊断链最多保留 16 个节点，独立于显示文本的长度限制，Host 在回复客户端前移除诊断字段。不得记录原始异常对象、请求头、URL 用户信息、查询参数或提交的凭据。
+
 ## 交互原语与账号模式
 
 ### 5 种交互原语

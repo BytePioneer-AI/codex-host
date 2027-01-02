@@ -253,7 +253,7 @@ describe("harness-broker auth forwarding", () => {
     }
   });
 
-  it("preserves -32089 external-client conflict codes across auth handle and preflightMutation", async () => {
+  it("preserves conflict codes and redacted network causes across auth handle and preflightMutation", async () => {
     const paths = await fixturePaths();
     const base = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
     const preflightMutation = vi.fn(async (params: HarnessAuthParams) => {
@@ -267,6 +267,11 @@ describe("harness-broker auth forwarding", () => {
       }
     });
     const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        throw new TypeError("fetch failed", {
+          cause: new Error(`ETIMEDOUT ${params.secrets?.key}`),
+        });
+      }
       if (params.action === "logout" && !params.force) {
         throw Object.assign(new Error("External Antigravity writer active during logout"), {
           code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
@@ -294,6 +299,18 @@ describe("harness-broker auth forwarding", () => {
       auth: true,
     });
     try {
+      const failed = client.auth!.handle({
+        harnessId: harnessIdSchema.parse("antigravity"),
+        action: "loginStart",
+        methodId: "key",
+        secrets: { key: "sentinel" },
+      });
+      await expect(failed).rejects.toThrow(/ETIMEDOUT.*Network Proxy/u);
+      await expect(failed).rejects.not.toThrow(/sentinel/u);
+      await expect(failed).rejects.toMatchObject({
+        authDiagnostic: { chain: ["fetch failed", "ETIMEDOUT [redacted]"] },
+      });
+
       await expect(
         client.auth!.preflightMutation?.({
           harnessId: harnessIdSchema.parse("antigravity"),

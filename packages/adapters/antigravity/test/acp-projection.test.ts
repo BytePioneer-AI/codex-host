@@ -1302,6 +1302,18 @@ describe("history replay", () => {
       fragments: ["+created"],
     },
     {
+      name: "write_file",
+      args: { Path: "/repo/a.ts", Content: "overwritten\n", Overwrite: true },
+      kind: "update",
+      fragments: ["+overwritten"],
+    },
+    {
+      name: "write_file",
+      args: { Path: "/repo/a.ts", Content: "appended\n", Append: true },
+      kind: "update",
+      fragments: ["+appended"],
+    },
+    {
       name: "edit_file",
       args: { Path: "/repo/a.ts", Target: "old\n", Replacement: "" },
       kind: "update",
@@ -1347,6 +1359,9 @@ describe("history replay", () => {
     if (item?.type !== "fileChange") throw new Error("missing replayed edit");
     for (const fragment of test.fragments) {
       expect(item.changes[0]?.unifiedDiff).toContain(fragment);
+    }
+    if (test.kind === "update") {
+      expect(item.changes[0]?.unifiedDiff).not.toContain("/dev/null");
     }
   });
 

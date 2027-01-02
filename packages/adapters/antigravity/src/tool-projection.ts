@@ -95,11 +95,14 @@ export function replayedNativeFileChange(
   const file = displayPath(args.Path, cwd)?.path;
   if (!file) return undefined;
 
-  const kind = name === "write_file" ? "add" : "update";
+  const kind =
+    name === "write_file" && args.Overwrite !== true && args.Append !== true ? "add" : "update";
   let patch: string;
   if (name === "write_file") {
     if (typeof args.Content !== "string") return undefined;
-    patch = createTwoFilesPatch("/dev/null", file, "", args.Content);
+    // For overwrite/append, only the new fragment is available, not the old
+    // file or proof of prior existence. Do not infer removals or a new file.
+    patch = createTwoFilesPatch(kind === "add" ? "/dev/null" : file, file, "", args.Content);
   } else {
     const edits = Array.isArray(args.Edits) ? args.Edits : [args];
     const hunks: ReturnType<typeof structuredPatch>["hunks"] = [];

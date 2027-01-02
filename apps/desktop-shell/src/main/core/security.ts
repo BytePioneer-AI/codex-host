@@ -91,6 +91,8 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
   resolve_host_route_dispatch: HOME_WEB_MAIN_ONLY,
   startup_diagnostic_report: HOME_WEB_MAIN_ONLY,
   memory_diagnostic_report: HOME_WEB_MAIN_ONLY,
+  keep_awake_get: HOME_WEB_MAIN_ONLY,
+  keep_awake_set: HOME_WEB_MAIN_ONLY,
   menu_bar_icon_get: HOME_WEB_MAIN_ONLY,
   menu_bar_icon_set: HOME_WEB_MAIN_ONLY,
   notification_take_click: HOME_WEB_MAIN_ONLY,

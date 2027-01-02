@@ -542,6 +542,12 @@ export function installMainWorldBridge(
       if (localBridgesInstalled) return;
       localBridgesInstalled = true;
       if (menuBarBridgeEnabled) installMenuBarBridge();
+      if (config.isMainWindow !== false) {
+        win.__codexhostKeepAwake = Object.freeze({
+          get: () => invoke("keep_awake_get"),
+          set: (enabled: boolean) => invoke("keep_awake_set", { enabled }),
+        });
+      }
 
       const draftSources = new Set<unknown>();
       win.__codexhostSetDraftInMemory = (source: unknown, active: boolean) => {
@@ -886,6 +892,7 @@ export function installMainWorldBridge(
       delete win.__codexhostCodexDesktop;
       delete win.__codexhostFonts;
       if (menuBarBridgeEnabled) delete win.__codexhostMenuBarIcon;
+      delete win.__codexhostKeepAwake;
       setHostSwitcherBridge(false);
       setWindowsBridge(false);
       delete win.__codexhostDispatchHostRoute;

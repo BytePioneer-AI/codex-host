@@ -452,6 +452,7 @@ vi.mock("electron", () => ({
   },
   ipcMain: mockEnv.ipcMain,
   nativeTheme: { themeSource: "system", shouldUseDarkColors: false },
+  powerSaveBlocker: { start: vi.fn(() => 1), stop: vi.fn() },
   protocol: {
     registerSchemesAsPrivileged: vi.fn(),
     handle: vi.fn(),

@@ -14,6 +14,7 @@ export const SHELL_READY_FILE = "desktop-shell-ready.json";
 export const SHELL_INSTANCE_FILE = "desktop-shell-instance.json";
 export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
 export const SHELL_MENU_BAR_FILE = "desktop-shell-menu-bar-v1.json";
+export const SHELL_KEEP_AWAKE_FILE = "desktop-shell-keep-awake-v1.json";
 export const SHELL_APP_ICON_FILE = "desktop-shell-app-icon-v1.json";
 export const SHELL_QUIT_CONFIRM_FILE = "desktop-shell-quit-confirm-v1.json";
 export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
@@ -33,6 +34,7 @@ export const ENV_DEV_WEB_UI = "CODEXHOST_DEV_WEB_UI";
 export const ZOOM_LADDER = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
 export const DEFAULT_ZOOM_PERCENT = 100;
 export const DEFAULT_MENU_BAR_ICON_VISIBLE = true;
+export const DEFAULT_KEEP_AWAKE_ENABLED = true;
 export const DEFAULT_WARN_BEFORE_QUIT = true;
 export const APP_ICON_PRESETS = [
   "obsidian",
@@ -66,6 +68,8 @@ export const SHELL_IPC_COMMANDS = [
   "host_switch_navigate",
   "host_switch_return_home",
   "host_switch_state",
+  "keep_awake_get",
+  "keep_awake_set",
   "list_system_fonts",
   "memory_diagnostic_report",
   "menu_bar_icon_get",

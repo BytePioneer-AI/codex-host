@@ -41,6 +41,7 @@ import {
   webConnectDevicesHostAdapter,
   type ConnectDevicesHostAdapter,
 } from "./connect-devices-host-adapter.ts";
+import { KeepAwakeControl } from "./KeepAwakeControl.tsx";
 import { isSelfHostedRelayOutdated, relayPreparing } from "./RelayControl.tsx";
 import { setSelfHostedRelayUpdateAvailable } from "./update-badge-store.ts";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
@@ -609,6 +610,7 @@ function ShareThisComputerPanel({
         {background !== undefined && (
           <AutostartControl state={background} disabled={working} restored={restored} t={t} />
         )}
+        <KeepAwakeControl t={t} />
         {remote && adapter.signOut !== undefined && (
           <SettingsRow
             title={t("connectDevices.signOutRowTitle")}

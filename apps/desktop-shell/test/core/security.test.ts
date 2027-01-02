@@ -234,6 +234,8 @@ describe("three-tier origin IPC permission matrix", () => {
     "resolve_host_route_dispatch",
     "startup_diagnostic_report",
     "memory_diagnostic_report",
+    "keep_awake_get",
+    "keep_awake_set",
     "menu_bar_icon_get",
     "menu_bar_icon_set",
     "notification_take_click",

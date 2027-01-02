@@ -28,6 +28,8 @@
   "connectDevices.httpsSetup": "Tailscale 已就绪，启用 HTTPS 访问后即可扫码。",
   "connectDevices.httpsSummary": "跨网络访问 · 手机需开启 Tailscale",
   "connectDevices.keepAwake": "请保持电脑唤醒且 Web 正在运行。使用同一 Wi-Fi 连接时，两台设备需处于同一局域网。",
+  "connectDevices.keepAwakeTasks": "有任务运行时防止电脑睡眠",
+  "connectDevices.keepAwakeTasksHint": "任务全部结束后恢复正常睡眠，屏幕仍会照常关闭和锁定。",
   "connectDevices.kindFunnel": "Tailscale Funnel · 公开",
   "connectDevices.kindFunnelHint": "互联网中的任何人都能访问登录页，登录仍需要访问令牌。",
   "connectDevices.kindLan": "同一 Wi-Fi",

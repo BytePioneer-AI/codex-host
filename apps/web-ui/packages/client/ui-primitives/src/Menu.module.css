@@ -31,7 +31,7 @@
   left: 0;
   z-index: 100;
   min-width: 144px;
-  max-width: 360px;
+  max-width: min(360px, calc(100vw - 24px));
   --dsh-menu-enter-x: 0px;
   --dsh-menu-enter-y: calc(-1 * var(--dsw-enter-offset));
   transform-origin: top left;
@@ -91,6 +91,8 @@
   position: fixed;
   top: auto;
   left: auto;
+  /* Not the room right of `left`: near that edge, each placement would resize the card. */
+  width: max-content;
   z-index: 1100;
 }
 

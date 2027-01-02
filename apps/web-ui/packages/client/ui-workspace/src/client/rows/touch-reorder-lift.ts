@@ -67,22 +67,26 @@ export function touchReorderIndex(
   return index;
 }
 
-/** Distance each item moves from its current place once the held one rests at `index`. */
+/**
+ * Distance each item moves from its current place once the held one rests at `index`.
+ * The gaps stay where they are in the sequence: one can hold a row that does not take
+ * part, such as a pin of another Host.
+ */
 export function touchReorderOffsets(
   boxes: readonly Box[],
   source: number,
   index: number,
 ): readonly number[] {
-  const held = boxes[source]!;
-  return boxes.map((box, at) => {
-    if (at === source) {
-      if (index > source) return bottomOf(boxes[index]!) - bottomOf(held);
-      return boxes[index]!.top - held.top;
-    }
-    if (at > source && at <= index) return held.top - boxes[source + 1]!.top;
-    if (at < source && at >= index) return bottomOf(held) - bottomOf(boxes[source - 1]!);
-    return 0;
-  });
+  const order = boxes.map((_, at) => at);
+  order.splice(index, 0, ...order.splice(source, 1));
+  const offsets = boxes.map(() => 0);
+  let top = boxes[0]!.top;
+  for (const [place, at] of order.entries()) {
+    offsets[at] = top - boxes[at]!.top;
+    const following = boxes[place + 1];
+    if (following !== undefined) top += boxes[at]!.height + following.top - bottomOf(boxes[place]!);
+  }
+  return offsets;
 }
 
 /** Keep the held item inside the list, giving way progressively past either end. */
@@ -133,12 +137,17 @@ export class TouchReorderLift {
       this.list = null;
       return;
     }
-    this.grab = clientY - this.restingTop();
     this.list = this.held.closest('[role="tree"]');
     if (this.list !== null) {
-      lifts.get(this.list)?.clear();
+      const earlier = lifts.get(this.list);
+      if (earlier !== undefined) {
+        // It may still hold an ancestor of this item away from its place.
+        earlier.clear();
+        this.measure();
+      }
       lifts.set(this.list, this);
     }
+    this.grab = clientY - this.restingTop();
     this.show();
   }
 
@@ -201,14 +210,26 @@ export class TouchReorderLift {
     this.drawnTop = null;
     if (this.phase === "done" || drawnTop === null) return;
     if (this.phase === "held") {
-      this.strip();
+      const before = this.items;
+      const target = before[this.index]!.id;
       if (!this.measure()) {
         this.clear();
         return;
       }
+      const kept = new Set(this.items.map(({ element }) => element));
+      this.strip(before.filter(({ element }) => !kept.has(element)));
+      const index = this.items.findIndex(({ id }) => id === target);
+      if (index !== -1) this.index = index;
       this.show();
+      this.shift(this.index);
       this.move(this.clientY);
       return;
+    }
+    if (this.phase === "dropped") {
+      // Another part of the list changed; the new order is still on its way.
+      const now = this.collect()?.items;
+      if (now?.length === this.items.length && now.every(({ id }, at) => id === this.items[at]!.id))
+        return;
     }
     const held = this.held;
     this.clear();
@@ -281,8 +302,8 @@ export class TouchReorderLift {
     this.shift(index);
   }
 
-  private strip(): void {
-    for (const { element } of this.items) {
+  private strip(items = this.items): void {
+    for (const { element } of items) {
       element.style.transform = "";
       delete element.dataset.touchLifted;
       delete element.dataset.touchMakesWay;

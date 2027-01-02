@@ -163,9 +163,15 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override getSnapshotBeforeUpdate(previous: AnimatedRowsProps): RowSnapshot | null {
     const list = this.list.current;
-    if (!sameRows(previous, this.props)) touchReorderLiftIn(list)?.beforeRowsCommit();
+    if (sameRows(previous, this.props)) return null;
+    const lift = touchReorderLiftIn(list);
+    if (lift !== undefined) {
+      // It has the rows out of their places and brings them back itself; positions
+      // read here would pass for scroll drift and movement of the list's own.
+      lift.beforeRowsCommit();
+      return null;
+    }
     if (
-      sameRows(previous, this.props) ||
       previous.resetKey !== this.props.resetKey ||
       !previous.ready ||
       !this.props.ready ||

@@ -144,6 +144,6 @@ export function useSidebarSectionOrder({
       cancelDrag,
       beginTouchDrag: begin,
     }),
-    [active, begin, cancelDrag, clearHover, drop, enabled, hover, order, update],
+    [active, begin, cancelDrag, clearHover, drop, enabled, hover, order],
   );
 }

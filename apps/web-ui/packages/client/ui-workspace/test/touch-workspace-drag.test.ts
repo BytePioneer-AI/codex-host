@@ -98,6 +98,10 @@ it("moves only the rows between the old and new place, by the held row's space",
   ];
   assert.deepEqual(touchReorderOffsets(uneven, 0, 1), [45, -181]);
   assert.deepEqual(touchReorderOffsets(uneven, 1, 0), [45, -181]);
+  // A row that cannot trade places sits between the first two and is not covered.
+  const interrupted = [0, 92, 138].map((top) => ({ top, height: 44 }));
+  assert.deepEqual(touchReorderOffsets(interrupted, 0, 2), [138, -92, -46]);
+  assert.deepEqual(touchReorderOffsets(interrupted, 2, 0), [92, 46, -138]);
 });
 
 it("holds the row back progressively past either end of the list", () => {

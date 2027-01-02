@@ -667,12 +667,9 @@ export class WorkspaceDownloadManager {
             }));
           },
         });
-        if (controller.signal.aborted || aborted) {
-          if (this.state.items.find((entry) => entry.id === id)?.phase !== "cancelled") {
-            this.markCancelled(id, fileName);
-          }
-          return id;
-        }
+        // `streamBlobToMobileBridge` only resolves after native `finish()` succeeds (pre-finish
+        // cancellations throw into `catch`), so reconcile the tray item to `completed` with its
+        // committed `savedPath`/`canOpen` even if a late cancel raced while `finish()` was in flight.
         const destination: MobileDownloadDestination =
           result?.destination ?? (bridge.platform === "ios" ? "share_sheet" : "downloads");
         const canOpen =

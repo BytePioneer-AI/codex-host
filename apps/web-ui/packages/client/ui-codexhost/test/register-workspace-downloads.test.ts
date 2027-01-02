@@ -252,7 +252,7 @@ describe("registerWorkspaceDownloads", () => {
     expect(extEn.retry).toBe("Retry");
   });
 
-  test("aborts in-flight native mobile saveBlob when external AbortSignal fires during delayed writeChunk or finish", async () => {
+  test("reconciles native mobile saveBlob across writeChunk abort, late finish completion, and tray cancel", async () => {
     const cleanups: Array<() => void> = [];
     const fakeWin = {} as Window;
     vi.stubGlobal("window", fakeWin);
@@ -276,9 +276,14 @@ describe("registerWorkspaceDownloads", () => {
 
     let releaseWriteChunk!: () => void;
     let notifyWriteChunkStarted!: () => void;
-    const writeChunkStarted = new Promise<void>((resolve) => {
+    let writeChunkStarted = new Promise<void>((resolve) => {
       notifyWriteChunkStarted = resolve;
     });
+    const resetWriteChunkGate = () => {
+      writeChunkStarted = new Promise<void>((resolve) => {
+        notifyWriteChunkStarted = resolve;
+      });
+    };
     let releaseFinish!: () => void;
     let notifyFinishStarted!: () => void;
     const finishStarted = new Promise<void>((resolve) => {
@@ -286,16 +291,21 @@ describe("registerWorkspaceDownloads", () => {
     });
     let delayWriteChunk = true;
     const bridgeAbort = vi.fn(async () => undefined);
+    const bridgeOpen = vi.fn(async () => undefined);
     const bridgeFinish = vi.fn(async () => {
       notifyFinishStarted();
       await new Promise<void>((resolve) => {
         releaseFinish = resolve;
       });
-      return { destination: "share_sheet" as const };
+      return {
+        destination: "downloads" as const,
+        savedPath: "/storage/emulated/0/Download/late-abort.png",
+        canOpen: true,
+      };
     });
     const mobileBridge: MobileDownloadBridge = {
       version: 1,
-      platform: "ios",
+      platform: "android",
       begin: vi.fn(async () => undefined),
       writeChunk: vi.fn(async () => {
         if (!delayWriteChunk) return;
@@ -305,7 +315,7 @@ describe("registerWorkspaceDownloads", () => {
         });
       }),
       finish: bridgeFinish,
-      open: vi.fn(async () => undefined),
+      open: bridgeOpen,
       abort: bridgeAbort,
     };
 
@@ -337,7 +347,8 @@ describe("registerWorkspaceDownloads", () => {
       expect(realManager.getSnapshot().items[0]?.phase).toBe("cancelled");
       expect(removeListenerSpy).toHaveBeenCalledWith("abort", expect.any(Function));
 
-      // 2. External abort arriving after finish has started still terminates tray state (never left in "downloading").
+      // 2. External abort arriving after native finish has started: outer lightbox still sees "cancelled",
+      // while tray reconciles to "completed" with committed savedPath & canOpen so the saved file stays openable.
       delayWriteChunk = false;
       const finishController = new AbortController();
       const removeFinishListenerSpy = vi.spyOn(finishController.signal, "removeEventListener");
@@ -357,8 +368,39 @@ describe("registerWorkspaceDownloads", () => {
 
       await expect(lateAbortSave).resolves.toBe("cancelled");
       expect(bridgeFinish).toHaveBeenCalledTimes(1);
-      expect(realManager.getSnapshot().items[0]?.phase).toBe("cancelled");
+      const completedItem = realManager.getSnapshot().items[0];
+      expect(completedItem?.phase).toBe("completed");
+      expect(completedItem?.savedPath).toBe("/storage/emulated/0/Download/late-abort.png");
+      expect(completedItem?.canOpen).toBe(true);
+      await expect(realManager.open(completedItem!.id)).resolves.toBe(true);
+      expect(bridgeOpen).toHaveBeenCalledWith({ id: completedItem!.id });
       expect(removeFinishListenerSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+
+      // 3. Proactive user cancel from tray during delayed writeChunk aborts natively once, skips finish, and detaches external listener.
+      delayWriteChunk = true;
+      resetWriteChunkGate();
+      const trayController = new AbortController();
+      const removeTrayListenerSpy = vi.spyOn(trayController.signal, "removeEventListener");
+      const trayCancelSave = saveExportedBlob(
+        {
+          blob,
+          fileName: "tray-cancel.png",
+          mimeType: "image/png",
+          signal: trayController.signal,
+        },
+        { targetWindow: fakeWin },
+      );
+
+      await writeChunkStarted;
+      const activeId = realManager.getSnapshot().items[0]!.id;
+      realManager.cancel(activeId);
+      releaseWriteChunk();
+
+      await expect(trayCancelSave).resolves.toBe("cancelled");
+      expect(bridgeAbort).toHaveBeenCalledTimes(2);
+      expect(bridgeFinish).toHaveBeenCalledTimes(1);
+      expect(realManager.getSnapshot().items[0]?.phase).toBe("cancelled");
+      expect(removeTrayListenerSpy).toHaveBeenCalledWith("abort", expect.any(Function));
     } finally {
       for (const cleanup of cleanups) cleanup();
       realManager.dispose();

@@ -97,8 +97,9 @@ Live commands are filtered by a blocklist, never an allowlist. `COMMON_EXCLUDED_
 | Qoder | SDK or ACP push | none (common list applies to every entry) | — |
 | Antigravity | ACP `available_commands_update` | local `SKILL.md` frontmatter `(name, normalizedDescription)` match across workspace/user/built-in Antigravity roots (ACP entries carry no `_meta`; invalid/empty descriptions and non-local skills are kept conservatively, preserving same-name commands with distinct descriptions) | — |
 | Hermes | Gateway `slash.exec` / `session.compress` verified command set | none (common list applies to every entry) | — |
+| OpenCode | v1/v2 `command.list` | v1 `source: "skill"` (and entries without `source` matching `skill.list`); v2 `skill.list` name match | — |
 
-WorkBuddy, DeepSeek Harness and OpenCode deliberately keep static catalogs. Qwen Code has no native command catalog; its Adapter omits the `commands` capability.
+WorkBuddy, DeepSeek Harness, Qwen Code (`/compress`) and ZCode (`/compact`, `/goal`) keep static catalogs with the `commands` capability.
 
 ## 5. Add focused tests
 
@@ -163,7 +164,7 @@ DeepSeek declares exactly `/compact`, `/dsh-goal`, and `/plan` in its static Ada
 
 DeepSeek has been tested with `0.1.7-rc.1`, `0.1.7-rc.2`, `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.1`, `0.2.1-rc.2`, `0.2.1-rc.3`, `0.2.1-rc.4`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-rc.1` and `0.4.0-rc.2`; versions below `0.1.7-rc.1` are rejected as `unsupported` before the managed Web starts, and other SemVer versions from `0.1.7-rc.1` on may attempt native protocol validation. The Adapter sends `submittedAttachments: []` with `commands/execute`; this native argument does not add attachment input or native descriptor discovery to the public command surface.
 
-OpenCode exposes only the fixed `/compact` command, implemented through native Session summarization. Dynamic native command discovery and execution are not part of its Host integration.
+OpenCode keeps `/compact` as its built-in command (implemented through native Session summarization) and appends live native slash commands via `liveCommandCatalog` from v1/v2 `command.list`, filtering native skills and common excluded commands. Live commands execute through native `session.command` and resolve as ephemeral Turns when no new durable history Turn is created.
 
 The public `/dsh-goal` invocation avoids Codex Desktop's built-in `/goal` command and maps only inside the Adapter to native DSH `/goal`. `/dsh-goal` and `/plan` accept text arguments only. DSH remains the owner of goal and plan state and any model-visible follow-up.
 

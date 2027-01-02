@@ -26,6 +26,7 @@ import {
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_EXTENSION_NOTIFICATION_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   RELATED_THREADS_CHANGED_CAPABILITY,
   RELATED_THREADS_HOST_READ_METHOD,
@@ -724,6 +725,38 @@ it("gates related thread changes and always hides watch set changes on the publi
   const [legacyFrames, capableFrames] = await Promise.all([readFour(legacy), readFour(capable)]);
   assert.deepEqual(legacyFrames.slice(1), [{ type: "projects-changed", cursor }, hidden, changed]);
   assert.deepEqual(capableFrames.slice(1), [event, hidden, changed]);
+});
+
+it("keeps Peer extension notifications off both local and remote Web RPC routes", async (t) => {
+  const host = new FakeChChannel();
+  const peer = new FakeChChannel();
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, {
+      authenticated: true,
+      localOwner: request.headers["x-test-local"] === "1",
+      resolvePeerHost: () => peer,
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  for (const local of ["0", "1"]) {
+    for (const hostId of ["local", "remote-peer:peer-b"]) {
+      const denied = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-local": local },
+        body: JSON.stringify({ method: PEER_EXTENSION_NOTIFICATION_METHOD, hostId, params: {} }),
+      });
+      assert.equal(denied.status, 403);
+      assert.match(await denied.text(), /internal to the Web server/u);
+    }
+  }
+  assert.deepEqual(host.requests, []);
+  assert.deepEqual(peer.requests, []);
 });
 
 it("preserves numeric Host errors on every native client operation", async (t) => {

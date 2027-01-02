@@ -38,8 +38,8 @@ import {
   resolveDesktopExtensionSlots,
   tryCompareExtensionVersions,
   type ExtensionActivitySnapshot,
+  type ExtensionBackendServices,
   type ExtensionHarnessPresentation,
-  type ExtensionNotificationEvent,
   type ExtensionThreadUnreadSnapshot,
   type HostExtensionInstallSource,
   type HostExtensionListItem,
@@ -205,7 +205,7 @@ export class HostExtensionManager {
         threadIds: readonly string[],
         receive: (snapshot: ExtensionThreadUnreadSnapshot) => void,
       ): () => void;
-      watchNotifications?(receive: (event: ExtensionNotificationEvent) => void): () => void;
+      watchNotifications?: ExtensionBackendServices["notifications"]["subscribe"];
       releaseActivity?(): void;
       describeHarness?(id: string): Promise<ExtensionHarnessPresentation | null>;
       readThreadTree?(): Promise<ThreadTreeSnapshot>;
@@ -1030,10 +1030,10 @@ export class HostExtensionManager {
           : {}),
         ...(watchNotifications && notificationsAllowed
           ? {
-              watchNotifications: (receive) => {
+              watchNotifications: (receive, options) => {
                 assertCurrent();
                 this.#activityConsumers.add(instance);
-                return watchNotifications(receive);
+                return watchNotifications(receive, options);
               },
             }
           : {}),

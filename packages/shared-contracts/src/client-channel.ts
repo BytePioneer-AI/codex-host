@@ -315,6 +315,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/revert",
   "codexhost/thread/rewind",
   "thread/items/list",
+  "thread/images/read",
   "thread/timeline/list",
   "thread/start",
   "thread/inject_items",
@@ -950,6 +951,8 @@ export const clientSnapshotRequestSchema = z.object({
    * is known to exist. Only shapes this foreground read; never forwarded to the native RPC
    * and stripped by the public gateway. */
   nativeFirstHistory: z.enum(["new", "turnSeen"]).optional(),
+  /** 大型原生会话通过逐项分页读取，图片保留官方引用。 */
+  nativeDeferImages: z.boolean().optional(),
 });
 export type ClientSnapshotRequest = z.infer<typeof clientSnapshotRequestSchema>;
 export type ClientSnapshotOptions = Omit<ClientSnapshotRequest, "threadId">;

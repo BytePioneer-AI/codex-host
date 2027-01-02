@@ -34,6 +34,25 @@ describe("Pi usage records", () => {
     });
   });
 
+  it("keeps the other totals when context usage is unknown after a compaction", () => {
+    expect(
+      parsePiSessionUsage({
+        data: {
+          tokens: { input: 100, output: 40, cacheRead: 900, cacheWrite: 50, total: 1_090 },
+          cost: 0.25,
+          contextUsage: { tokens: null, contextWindow: 200_000, percent: null },
+        },
+      }),
+    ).toEqual({
+      inputTokens: 1_050,
+      cachedInputTokens: 900,
+      cacheWriteInputTokens: 50,
+      outputTokens: 40,
+      totalTokens: 1_090,
+      totalCostUsd: 0.25,
+    });
+  });
+
   it("adds cache back into input and keeps reasoning inside output", () => {
     expect(piUsageRecord(assistant, { startedAtMs: 10, completedAtMs: 30 })).toEqual({
       kind: "request",

@@ -15,6 +15,11 @@ import type { HarnessPermissionModeId } from "@codexhost/shared-contracts";
 import { decodeQwenCodePermissionModeId } from "./permission-modes.js";
 import { resolveQwenCodeExecutable } from "./command.js";
 import { qwenCodeToolKind } from "./qwen-tool-output.js";
+import {
+  parseQwenCodeInitCommands,
+  parseQwenCodeSupportedCommandsResponse,
+  type QwenCodeLiveCommandsSnapshot,
+} from "./slash-commands.js";
 
 type QwenSdk = typeof QwenSdkModule;
 let sdk: Promise<QwenSdk> | undefined;
@@ -59,7 +64,8 @@ export type QwenCodeTransportEvent =
       status?: "completed" | "failed";
     }
   | { type: "usage"; metadata: Record<string, unknown> }
-  | { type: "compaction.boundary"; preTokens?: number };
+  | { type: "compaction.boundary"; preTokens?: number }
+  | { type: "commands.update"; snapshot: QwenCodeLiveCommandsSnapshot };
 
 export interface QwenCodePermissionRequest {
   toolName: string;
@@ -77,6 +83,7 @@ export interface QwenCodeSdkTransportOptions {
   environment?: NodeJS.ProcessEnv;
   commandTimeoutMs?: number;
   onFault?: (error: QwenCodeTransportError) => void;
+  onCommandsUpdate?: (snapshot: QwenCodeLiveCommandsSnapshot) => void;
   queryFactory?: typeof query;
 }
 
@@ -91,6 +98,7 @@ export interface QwenCodeOpenResult {
   sessionId: string;
   models: unknown;
   resumed: boolean;
+  liveCommands?: QwenCodeLiveCommandsSnapshot;
 }
 
 interface ActiveTurn {
@@ -233,6 +241,7 @@ export class QwenCodeSdkTransport {
   #closed = false;
   #failure: QwenCodeTransportError | null = null;
   #input: PushableInput | null = null;
+  #liveCommands: QwenCodeLiveCommandsSnapshot | null = null;
   #modelId: string | undefined;
   #onStartupFault: (() => void) | null = null;
   #query: Query | null = null;
@@ -248,20 +257,31 @@ export class QwenCodeSdkTransport {
   }
 
   async inspect(): Promise<{ models: unknown }> {
-    await this.#start({ kind: "create", permissionMode: "default" as HarnessPermissionModeId });
+    const { consumed } = await this.#start({
+      kind: "create",
+      permissionMode: "default" as HarnessPermissionModeId,
+    });
     try {
       return { models: await this.#models() };
     } finally {
-      await this.close();
+      await this.#close(consumed);
     }
   }
 
   async open(input: QwenCodeOpenInput): Promise<QwenCodeOpenResult> {
     await this.#start(input);
+    const models = await this.#models();
+    if (!this.#liveCommands) {
+      const supported = await this.#supportedCommands();
+      if (supported && !this.#liveCommands) {
+        this.#liveCommands = supported;
+      }
+    }
     return {
       sessionId: this.sessionId,
-      models: await this.#models(),
+      models,
       resumed: input.kind === "resume",
+      ...(this.#liveCommands ? { liveCommands: this.#liveCommands } : {}),
     };
   }
 
@@ -316,7 +336,11 @@ export class QwenCodeSdkTransport {
     await this.#query.interrupt();
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.#close();
+  }
+
+  async #close(inspection?: Promise<void>): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
     const query = this.#query;
@@ -328,12 +352,31 @@ export class QwenCodeSdkTransport {
     const active = this.#active;
     this.#active = null;
     active?.resolve({ status: "cancelled" });
+    // The CLI can still be initializing extensions after it reports the Model catalog.
+    // On Windows, killing that process can leave the next Session waiting on its lock.
+    if (query && inspection) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        query.endInput();
+        await Promise.race([
+          inspection,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 1_500);
+            timer.unref?.();
+          }),
+        ]);
+      } catch {
+        // A failed Query may already have closed its input.
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
     await query?.close().catch(() => undefined);
     abortController?.abort();
     input?.fail(new Error("Qwen Code SDK input closed"));
   }
 
-  async #start(input: QwenCodeOpenInput): Promise<void> {
+  async #start(input: QwenCodeOpenInput): Promise<{ consumed: Promise<void> }> {
     if (this.#query || this.#closed)
       throw new Error("Qwen Code SDK Transport cannot be opened twice");
     const resumeSessionId = input.kind === "resume" ? input.sessionId : undefined;
@@ -394,6 +437,7 @@ export class QwenCodeSdkTransport {
         );
       }
       this.#sessionId = initializedSessionId;
+      return { consumed: consume };
     } catch (error) {
       await this.close();
       throw classifyError(error);
@@ -527,6 +571,15 @@ export class QwenCodeSdkTransport {
     return { currentModelId, availableModels };
   }
 
+  async #supportedCommands(): Promise<QwenCodeLiveCommandsSnapshot | null> {
+    if (this.#failure || this.#closed) return null;
+    const session = this.#query;
+    if (!session || typeof session.supportedCommands !== "function") return null;
+    const response = await session.supportedCommands().catch(() => null);
+    if (this.#failure) throw this.#failure;
+    return parseQwenCodeSupportedCommandsResponse(response);
+  }
+
   async #consume(session: Query, api: QwenSdk): Promise<void> {
     try {
       for await (const message of session) this.#message(message, api);
@@ -550,6 +603,13 @@ export class QwenCodeSdkTransport {
     } = api;
     if (isSDKSystemMessage(message)) {
       if (message.model) this.#modelId = message.model;
+      if (message.subtype === "init") {
+        const snapshot = parseQwenCodeInitCommands(message);
+        if (snapshot) {
+          this.#liveCommands = snapshot;
+          this.#options.onCommandsUpdate?.(snapshot);
+        }
+      }
       if (
         this.#active &&
         (message.subtype === "compact_boundary" || message.compact_metadata !== undefined)

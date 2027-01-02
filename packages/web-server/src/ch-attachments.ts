@@ -22,6 +22,8 @@ import {
 } from "./web-images.ts";
 import { imageViewProjectionKey, type ChThreadView, type ChTurn } from "./ch-thread-view.ts";
 import { readCodexRolloutImages, type RolloutImageMatch } from "./codex-rollout-images.ts";
+import type { ChHostClient } from "./ch-host-client.ts";
+import { deferredAttachment, DEFERRED_IMAGE_PREFIX, readDeferredImage } from "./deferred-images.ts";
 import type { WebFiles } from "./web-files.ts";
 import type { WireEvent } from "./session-log.ts";
 import {
@@ -89,6 +91,7 @@ export class ChAttachments {
     private readonly files?: WebFiles,
     private readonly nativeViewCwd?: (threadId: string) => string | undefined,
     private readonly nativeRolloutPath?: (threadId: string) => string | undefined,
+    private readonly host?: ChHostClient,
   ) {}
 
   private rememberRolloutImageRef(ref: ImageRef): void {
@@ -434,7 +437,10 @@ export class ChAttachments {
 
   project(threadId: string, content: readonly unknown[]): unknown[] {
     return nativeUserInput(content).map((part) => {
-      if (part.type === "other") return part.value;
+      if (part.type === "other") {
+        const attachment = deferredAttachment(threadId, part.value);
+        return attachment ? { type: "image", attachment } : part.value;
+      }
       if (part.type === "text") return part;
       if (part.type === "nativeFile") {
         const owned = this.files?.reference(part.path);
@@ -519,6 +525,15 @@ export class ChAttachments {
     attachmentId: string,
     queuedInputs?: readonly (readonly unknown[])[],
   ): Promise<AuthorizedBinaryAttachment<ImageRef>> {
+    if (attachmentId.startsWith(DEFERRED_IMAGE_PREFIX)) {
+      const expected =
+        this.assistantAttachment(view.log.events, attachmentId) ??
+        this.message(view.log.events, attachmentId)?.find(
+          (ref) => ref.attachmentId === attachmentId,
+        );
+      if (!expected || !this.host) return unavailable();
+      return readDeferredImage(this.host, view, expected);
+    }
     if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
       return readGeneratedImageBytes(view, this.assistantAttachment(view.log.events, attachmentId));
     const imageView = this.imageView(view, attachmentId);

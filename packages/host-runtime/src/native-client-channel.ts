@@ -48,6 +48,7 @@ import {
   firstHistoryPending,
   isUnmaterializedTurnsError,
 } from "./native-first-history.js";
+import { requestNativeHistory } from "./native-deferred-turns.js";
 import { NativeClientItems } from "./native-client-items.js";
 import { CHANGED_METHODS, RESUME_BEFORE } from "./native-client-request-policy.js";
 import {
@@ -978,7 +979,13 @@ export class NativeClientChannel {
         : method === "thread/resume"
           ? { ...params, excludeTurns: true }
           : params;
-    let reply = await this.#host.request(method, nativeParams);
+    const read = () =>
+      requestNativeHistory(method, nativeParams, (name, input) =>
+        generation === this.#generationToken
+          ? this.#host.request(name, input)
+          : Promise.resolve(stale()),
+      );
+    let reply = await read();
     if (generation !== this.#generationToken) return stale();
     if (dangerFullAccess && "error" in reply && isApprovalPolicyRejectionError(reply.error)) {
       reply = await this.#host.request(method, params);
@@ -1050,7 +1057,7 @@ export class NativeClientChannel {
         options?.onRetry?.();
         if (!(await first.wait(attempt))) break;
         if (generation !== this.#generationToken) return stale();
-        const retried = await first.within(this.#host.request(method, params));
+        const retried = await first.within(read());
         if (generation !== this.#generationToken) return stale();
         if (!retried) break;
         reply = retried.value;
@@ -1061,7 +1068,7 @@ export class NativeClientChannel {
         options?.onRetry?.();
         await delay(delayMs);
         if (generation !== this.#generationToken) return stale();
-        reply = await this.#host.request(method, params);
+        reply = await read();
         if (generation !== this.#generationToken) return stale();
       }
     }
@@ -1592,7 +1599,11 @@ export class NativeClientChannel {
           unconfirmed?.canRead ||
           (!this.#collaborationModes.has(threadId) && !unconfirmed))
       ) {
-        const params = { threadId, excludeTurns: true };
+        const params = {
+          threadId,
+          excludeTurns: true,
+          ...(options.nativeDeferImages ? { codexhostLargeHistory: true } : {}),
+        };
         const resumed = unconfirmed?.canRead
           ? await this.#host.request("thread/resume", params)
           : await this.#request("thread/resume", params);
@@ -1669,6 +1680,7 @@ export class NativeClientChannel {
                 limit: NATIVE_ASYNC_QUESTION_WINDOW,
                 sortDirection: "desc",
                 itemsView: "full",
+                ...(options.nativeDeferImages ? { deferImages: true } : {}),
               },
               firstHistory ? { firstHistory } : undefined,
             ),

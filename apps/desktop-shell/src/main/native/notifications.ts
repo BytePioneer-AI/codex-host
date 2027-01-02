@@ -564,6 +564,7 @@ export interface NotificationController extends NativeNotificationController {
   readonly effectiveBadgeCount: number;
   /** Shows the main window and opens a session of this computer, also from a remote host's page. */
   openSession(sessionId: string): void;
+  openRoom(roomId: string): void;
   /** Resolves once every scheduled settings write has finished (for shutdown and tests). */
   whenPersisted(): Promise<void>;
 }
@@ -831,6 +832,11 @@ export function createNotificationController(
       // A notification click that no local page has taken yet is older than this choice.
       pendingClick = null;
       ctx.activateMainWindow({ route: `/?session=${encodeURIComponent(sessionId)}` });
+    },
+
+    openRoom(roomId) {
+      pendingClick = null;
+      ctx.activateMainWindow({ route: `/?room=${encodeURIComponent(roomId)}` });
     },
 
     takePendingClick() {

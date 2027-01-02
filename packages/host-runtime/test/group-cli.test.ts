@@ -1485,6 +1485,37 @@ it("keeps group post fail-closed when multiple native Codex Threads are active w
   ).toThrow(/Multiple native Codex Threads are active/u);
   expect(api.postFromCli).not.toHaveBeenCalled();
 
+  const registry = new DelegationControlRegistry();
+  try {
+    const local = { ...api, activeNativeThreadIds: () => ["native-1"] };
+    const register = (ids: string[]) =>
+      registry.register({
+        groups: { ...local, activeNativeThreadIds: () => ids },
+      } as unknown as Parameters<typeof registry.register>[0]);
+    register(["native-1"]);
+    const remove = register(["native-2"]);
+    const list = (auth: { kind: "agent"; boundThreadId?: string }) =>
+      routeGroupCliRequest(registry.groups, "/v1/group/list", { callerThreadId: "native-1" }, auth);
+    expect(() => list({ kind: "agent" })).toThrow(
+      expect.objectContaining({ details: { reason: "ambiguous_thread" } }),
+    );
+    list({ kind: "agent", boundThreadId: "native-2" });
+    expect(api.listForThread).toHaveBeenCalledWith(undefined, "native-2");
+    remove();
+    const detach = registry.register({
+      liveGroupNativeThreadIds: () => ["native-1", "native-2"],
+    } as unknown as Parameters<typeof registry.register>[0]);
+    expect(() => list({ kind: "agent" })).toThrow(
+      expect.objectContaining({ details: { reason: "ambiguous_thread" } }),
+    );
+    detach();
+    register(["native-1"]);
+    list({ kind: "agent" });
+    expect(api.listForThread).toHaveBeenCalledWith(undefined, "native-1");
+  } finally {
+    registry.close();
+  }
+
   // Local CLI credentials are rejected for every group post form, including notices and legacy
   // clients that still send asUser.
   for (const body of [

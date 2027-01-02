@@ -1,4 +1,5 @@
 import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
+import { registeredGroupApi } from "./group-cli.js";
 import type { UpdateRecoveryStatusProbe } from "./delegation-watch-notifications.js";
 import { watchSetRecord } from "./delegation-watch-set.js";
 import type { DelegationWatchSetStore } from "./delegation-watch-set-store.js";
@@ -581,10 +582,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   }
 
   get groups() {
-    return (
-      this.#harnessCatalog?.groups ??
-      [...this.#registrations].find((registration) => registration.groups)?.groups
-    );
+    return registeredGroupApi(this.#registrations, this.#harnessCatalog?.groups);
   }
 
   get schedules() {

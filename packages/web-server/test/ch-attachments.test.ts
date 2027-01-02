@@ -6,6 +6,7 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +24,7 @@ import {
   WEB_IMAGE_LIMITS,
 } from "../src/web-images.ts";
 import { DataDir } from "../src/store.ts";
+import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeImageInput, PNG } from "./support/image.ts";
 
@@ -70,6 +72,93 @@ function assistantImageRefs(rendered: ChThreadView) {
     });
   });
 }
+
+it("opens a large local rollout with deferred images and reads only displayed native references", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-large-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const row = host.add("large", root);
+  mkdirSync(join(root, "sessions"));
+  const path = join(root, "sessions", "rollout-large.jsonl");
+  writeFileSync(path, "");
+  truncateSync(path, 512 * 1024 * 1024);
+  Object.assign(row, { path, historyMode: "paginated", modelProvider: "openai" });
+  const turn = row.turns[0]!;
+  const ref = { turnId: turn.id, itemId: "gen", index: 0, width: 32, height: 32 };
+  const upload = { turnId: turn.id, itemId: "u", index: 1, sourceKey: "u:0" };
+  turn.items = [
+    {
+      id: "u",
+      type: "userMessage",
+      content: [
+        { type: "text", text: "Draw" },
+        { type: "image", imageRef: upload },
+      ],
+    },
+    { id: "gen", type: "imageGeneration", status: "completed", imageRef: ref },
+    { id: "a", type: "agentMessage", phase: "final_answer", text: "Done" },
+  ];
+  const request = host.request.bind(host);
+  let downloaded = false;
+  let timelineLimit: unknown;
+  const timeline = Promise.withResolvers<void>();
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === "thread/timeline/list") {
+      timelineLimit = params.limit;
+      await timeline.promise;
+      return { data: [], nextCursor: null } as T;
+    }
+    if (method !== "thread/images/read") return request<T>(method, params);
+    if (params.itemId === "u") {
+      assert.deepEqual(params, { threadId: row.id, ...upload });
+      return { url: "data:image/png;base64," + PNG } as T;
+    }
+    assert.deepEqual(params, { threadId: row.id, turnId: turn.id, itemId: "gen", index: 0 });
+    downloaded = true;
+    return { result: PNG } as T;
+  };
+  const attachments = new ChAttachments(
+    new WebImages(new DataDir(root)),
+    undefined,
+    undefined,
+    undefined,
+    host,
+  );
+  const history = new ChThreadHistory(
+    host,
+    row,
+    "codex",
+    () => {},
+    undefined,
+    (input) => attachments.project(row.id, input),
+    (file, key) => attachments.projectImageView(row.id, file, key),
+  );
+  const opened = history.refresh();
+  try {
+    await Promise.race([
+      opened,
+      new Promise<void>((_, reject) =>
+        setTimeout(() => reject(new Error("history waited for the voice timeline")), 1000).unref(),
+      ),
+    ]);
+  } finally {
+    timeline.resolve();
+  }
+  assert.equal(host.snapshotOptions[0]?.nativeDeferImages, true);
+  assert.equal(timelineLimit, 16);
+  const [image] = assistantImageRefs(history);
+  assert.ok(image);
+  assert.equal(downloaded, false);
+  assert.equal((await attachments.readAsync(history, image.attachmentId)).data, PNG);
+  const user = history.log.events.find((event) => event.type === "user/message");
+  const { content } = user!.data as { content: Array<{ attachment?: { attachmentId: string } }> };
+  assert.equal(
+    (await attachments.readAsync(history, content[1]!.attachment!.attachmentId)).data,
+    PNG,
+  );
+  history.thread.turns[0]!.items = [];
+  await assert.rejects(attachments.readAsync(history, image.attachmentId), /unavailable/u);
+});
 
 it("keeps generated images in the reply and authorizes only the projected native result", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-generated-"));

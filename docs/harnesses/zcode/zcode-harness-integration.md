@@ -54,7 +54,7 @@ ZCode Desktop 的安装包自带 `config/provider/zcode-builtin.json`，并从 E
 Adapter 按以下顺序选取传给 CLI 的 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`：
 
 1. 环境中已显式设置的 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`。
-2. 已安装 App 版本在上述目录下的 `zcode-builtin.json`。文件须能按 Adapter 读取内置配置的结构解析（`revision` 与 `config.providerConfigRules.providerRules`），且 `revision` 高于安装包自带文件；同一版本有多个 Endpoint 目录时取 `revision` 最高者。
+2. 已安装 App 版本在上述目录下的 `zcode-builtin.json`。文件须能按 Adapter 读取内置配置的结构解析（`revision` 与 `config.providerConfigRules.providerRules`），且 `revision` 不低于安装包自带文件（同版本时优先使用用户可写目录中的副本，避免只读安装目录触发 CLI 文件锁重试）；同一版本有多个 Endpoint 目录时取 `revision` 最高者。
 3. 安装包自带的 `config/provider/zcode-builtin.json`。
 
 刷新后的文件缺失、无法解析或 `revision` 不高于安装包文件时，仍使用安装包自带文件，检测结果不受影响。`basedOnZCodeBuiltinRevision` 随所选文件计算。

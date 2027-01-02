@@ -100,6 +100,17 @@ export function isSshCodexhostInstallRequired(errorCode: string | undefined): bo
 
 export const DEFAULT_SSH_USER = "root";
 
+export function sshConfigHostFields(entry: RemotePeerSshConfigHost) {
+  return {
+    host: entry.alias,
+    user: entry.user ?? "",
+    port: String(entry.port ?? 22),
+    identityFile: entry.identityFile ?? "",
+    // A password from the previous target would override the selected identity file.
+    password: "",
+  };
+}
+
 /**
  * Resolve the effective SSH username from the form input and any `user@host` prefix
  * parsed out of the host field. A `user@host` prefix overrides an empty or untouched
@@ -547,6 +558,7 @@ export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummary
   };
   copyOptional(result, raw, "nodeId", isRemotePeerId, fail);
   copyOptional(result, raw, "color", isRemotePeerColor, fail);
+  copyOptional(result, raw, "extensionNotifications", isBoolean, fail);
   if (raw.shareOrigins !== undefined) {
     if (!Array.isArray(raw.shareOrigins) || raw.shareOrigins.length > 16) fail();
     const shareOrigins: RemotePeerShareOrigin[] = [];
@@ -779,6 +791,7 @@ export function parseRemotePeerEditableResult(value: unknown): RemotePeerEditabl
     peerId: raw.peerId as string,
     transportKind: raw.transportKind as RemotePeerTransportKind,
   };
+  copyOptional(result, raw, "extensionNotifications", isBoolean, fail);
   if (raw.connectionUrl !== undefined) {
     if (!isStringWithLength(raw.connectionUrl, 1, 4096)) fail();
     result.connectionUrl = raw.connectionUrl;

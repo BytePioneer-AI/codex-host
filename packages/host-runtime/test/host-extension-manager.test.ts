@@ -22,6 +22,7 @@ import {
   HOST_EXTENSION_CATALOG_URL,
   HOST_EXTENSIONS_RPC as RPC,
   HOST_EXTENSION_MANAGEMENT_METHODS,
+  PEER_EXTENSION_NOTIFICATION_METHOD,
   hostExtensionsRpcSchemas as schemas,
   type HostExtensionManifestV2,
 } from "@codexhost/shared-contracts";
@@ -1269,6 +1270,86 @@ it("keeps a running extension alive after a recoverable backend diagnostic", asy
   } finally {
     release.resolve(undefined);
   }
+});
+
+it("delivers live Peer notifications through the local channel only to opted-in backends", async () => {
+  const { host } = startHost();
+  const web = await connectWeb(host);
+  const method = PEER_EXTENSION_NOTIFICATION_METHOD;
+  const sourceHostId = "remote-peer:example";
+  const encode = (id: string) =>
+    Buffer.from(JSON.stringify([sourceHostId, id])).toString("base64url");
+  const event = {
+    sourceHostId,
+    threadId: "web-remote:" + encode("thread"),
+    roomId: "remote:" + encode("room"),
+    kind: "question",
+    key: "a".repeat(32),
+    epoch: "babb2514-ba74-4938-a9d9-f50e98deab36",
+    revision: 1,
+    timestamp: 123,
+  };
+  await expect(host.handleClientRequest(method, event)).resolves.toMatchObject({
+    error: { code: -32601 },
+  });
+  expect(await web.request(method, event)).toEqual({ accepted: false });
+
+  const worker = `export function activate(ctx) {
+    const local = [], all = [];
+    let stop;
+    ctx.notifications.subscribe(event => local.push(event));
+    ctx.handle('start', () => {
+      stop = ctx.notifications.subscribe(event => all.push(event), { includeRemote: true });
+    });
+    ctx.handle('stop', () => stop());
+    ctx.handle('events', () => ({ local, all }));
+    ctx.handle('activity', () => ctx.activity.read());
+  }`;
+  const manager = host.hostExtensions;
+  assert(manager, "Expected the local Host extension manager");
+  const id = "notify-peer";
+  const { activationId } = await manager.install({
+    source: await source(
+      id,
+      { backend: { apiVersion: 1, entry: "worker.mjs" }, permissions: ["notifications:subscribe"] },
+      { "worker.mjs": worker },
+    ),
+  });
+  const invoke = (method: string) => manager.invoke({ id, activationId, method });
+  const before = await invoke("activity");
+  expect(await web.request(method, event)).toEqual({ accepted: false });
+  await invoke("start");
+  expect(await web.request(method, event)).toEqual({ accepted: false });
+  const next = { ...event, key: "b".repeat(32), revision: 2 };
+  for (const invalid of [
+    { title: "private" },
+    { requestId: 1 },
+    { turnId: "turn" },
+    { threadId: "thread" },
+    { sourceHostId: "remote-peer:other" },
+    { roomId: "remote:invalidId" },
+    { epoch: "invalid" },
+    { key: "raw-request-id" },
+    { kind: "running" },
+  ]) {
+    await expect(web.request(method, { ...next, ...invalid })).rejects.toMatchObject({
+      code: -32602,
+    });
+  }
+  expect(await web.request(method, next)).toEqual({ accepted: true });
+  expect(await web.request(method, { ...next, revision: 3 })).toEqual({ accepted: false });
+  expect(await invoke("events")).toEqual({ local: [], all: [next] });
+  expect(await invoke("activity")).toEqual(before);
+  await invoke("stop");
+  expect(await web.request(method, { ...next, key: "c".repeat(32) })).toEqual({ accepted: false });
+  expect(await invoke("events")).toEqual({ local: [], all: [next] });
+  await invoke("start");
+  await manager.select({
+    action: "disable",
+    id,
+    expectedRevision: (await manager.list()).configuration.revision,
+  });
+  expect(await web.request(method, { ...next, key: "d".repeat(32) })).toEqual({ accepted: false });
 });
 
 it("requires the manifest notification permission before granting backend subscriptions", async () => {

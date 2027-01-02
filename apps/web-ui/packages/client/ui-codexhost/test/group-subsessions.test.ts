@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { Context } from "@deepseek-ai/cordis";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { UiSession } from "@deepseek-ai/dsh-client-ui-session/src/client/index.ts";
+import {
+  isGroupDelegatedSession,
+  watchDelegatedUnread,
+} from "../src/client/groups/delegated-unread.ts";
 import type { GroupRoom, ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import type {
+  ISessions,
   SessionListState,
   SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -141,6 +149,100 @@ function makeStatuses(
 }
 
 describe("group delegated subsession derivation", () => {
+  it.each(["rooms", "parents"])(
+    "clears only automatic group descendants when %s arrive late",
+    (late) => {
+      const room = makeRoom("team", "Team", [
+        { memberId: "one", threadId: "root", formerThreadIds: ["former"] },
+        { memberId: "two", threadId: "removed", status: "removed" },
+      ]);
+      const rows = [
+        makeSummary("root"),
+        makeSummary("former", { parent: "root" }),
+        makeSummary("child", { parent: "root" }),
+        makeSummary("grandchild", { parent: "child" }),
+        makeSummary("history", { parent: "former" }),
+        makeSummary("manual", { parent: "root" }),
+        makeSummary("pending", { parent: "root" }),
+        makeSummary("running", { parent: "root", running: true }),
+        makeSummary("archived", { parent: "root" }),
+        makeSummary("native", { parent: "root", origin: "subagent" }),
+        makeSummary("remote", { parent: "root", hostId: "peer" }),
+        makeSummary("other", { parent: "standalone" }),
+        makeSummary("orphan", { parent: "removed" }),
+        makeSummary("loop", { parent: "loop" }),
+      ];
+      const rooms = createSnapshotStore({ rooms: late === "rooms" ? [] : [room] });
+      const list = createSnapshotStore(
+        makeList(
+          late === "parents"
+            ? rows.map((row) => makeSummary(row.id, { running: row.running }))
+            : rows,
+        ),
+      );
+      const workspaces = createSnapshotStore({ archivedSessionIds: [SessionId("archived")] });
+      const ctx = new Context();
+      let status!: (id: SessionId, running: boolean) => void;
+      ctx.provide("remote", {
+        $on: (event: string, listener: typeof status) => {
+          if (event === "api-session/status") status = listener;
+          return () => {};
+        },
+      } as Context["remote"]);
+      const ui = new UiSession(ctx, {
+        list,
+        retainInfo: () => createSnapshotStore({ referenceCount: 0, retainedBy: {} }),
+        binding: () => undefined,
+      } as unknown as ISessions);
+      const stop = watchDelegatedUnread(rooms, list, workspaces, ui);
+      const unread = () =>
+        rows
+          .filter(({ id }) => ui.sessionStatus.getSnapshot().get(id)?.completionUnread)
+          .map(({ id }) => id);
+      for (const { id } of rows) {
+        if (id === "running") continue;
+        if (id === "manual") ui.markCompletionUnread(id);
+        else {
+          status(id, true);
+          status(id, false);
+        }
+      }
+      const publish = ui.registerPendingInteraction(() => 1);
+      publish(
+        { key: "pending", kind: "question", sessionId: SessionId("pending") },
+        async () => {},
+      );
+      expect(unread()).toContain("grandchild");
+      if (late === "rooms") rooms.set({ rooms: [room] });
+      else list.set(makeList(rows));
+      // The remote completion can precede the directory's running=false update.
+      status(SessionId("running"), false);
+      expect(unread()).toEqual([
+        "root",
+        "former",
+        "manual",
+        "pending",
+        "running",
+        "archived",
+        "native",
+        "remote",
+        "other",
+        "orphan",
+        "loop",
+      ]);
+      workspaces.set({ archivedSessionIds: [] });
+      expect(unread()).not.toContain("archived");
+      for (const detached of [false, true]) {
+        if (detached)
+          list.set(makeList(rows.map((row) => (row.id === "child" ? makeSummary("child") : row))));
+        status(SessionId("grandchild"), true);
+        status(SessionId("grandchild"), false);
+        expect(unread().includes(SessionId("grandchild"))).toBe(detached);
+      }
+      stop();
+    },
+  );
+
   it("resolves single-level and multi-level descendants, sorts active-first, and counts per member", () => {
     const room = makeRoom("room-1", "Core Team", [
       { memberId: "m-alice", threadId: "t-alice", displayName: "Alice", showInSidebar: false },
@@ -396,6 +498,11 @@ describe("group delegated subsession derivation", () => {
           visible ? [target("current"), target("old")].sort() : [],
         );
         expect(activity.entries.filter((entry) => entry.kind === "group")).toHaveLength(1);
+        expect(isGroupDelegatedSession(SessionId(target("child")), [room], list)).toBe(true);
+        expect(isGroupDelegatedSession(SessionId(target("grand")), [room], list)).toBe(true);
+        expect(isGroupDelegatedSession(SessionId(target("old-child")), [room], list)).toBe(true);
+        expect(isGroupDelegatedSession(SessionId(target("current")), [room], list)).toBe(false);
+        expect(isGroupDelegatedSession(SessionId(target("old")), [room], list)).toBe(false);
       }
     },
   );

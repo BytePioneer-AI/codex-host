@@ -47,6 +47,33 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
 }
 
 describe("QwenCodeSdkTransport", () => {
+  it("lets the CLI finish extension cleanup before returning a model inspection", async () => {
+    let storeLocked = true;
+    let killedWhileLocked = false;
+    const query = Object.assign(new FakeQuery(), {
+      endInput() {
+        setImmediate(() => {
+          storeLocked = false;
+          query.end();
+        });
+      },
+    });
+    query.close.mockImplementation(async () => {
+      if (!storeLocked) return;
+      killedWhileLocked = true;
+      throw new Error("CLI killed while holding the extension store");
+    });
+    const transport = new QwenCodeSdkTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      queryFactory: (() => query as unknown as Query) as unknown as typeof sdkQuery,
+    });
+
+    await transport.inspect();
+    expect(storeLocked).toBe(false);
+    expect(killedWhileLocked).toBe(false);
+  });
+
   it("opens the official SDK query with session-scoped configuration", async () => {
     const query = new FakeQuery();
     let input: AsyncIterable<SDKUserMessage> | undefined;
@@ -771,5 +798,46 @@ describe("QwenCodeSdkTransport", () => {
 
     expect((options?.abortController as AbortController | undefined)?.signal.aborted).toBe(true);
     await expect(pendingInput).rejects.toThrow("Qwen Code SDK input closed");
+  });
+
+  it("loads live commands from supportedCommands() on open and updates from system.init", async () => {
+    const query = Object.assign(new FakeQuery(), {
+      supportedCommands: vi.fn(async () => ({
+        subtype: "supported_commands",
+        commands: ["compress", "help", "init"],
+      })),
+    });
+    const updates: unknown[] = [];
+    const transport = new QwenCodeSdkTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      onCommandsUpdate: (snapshot) => updates.push(snapshot),
+      queryFactory: (() => query as unknown as Query) as unknown as typeof sdkQuery,
+    });
+
+    const opened = await transport.open({ kind: "create", permissionMode: "default" as never });
+    expect(opened.liveCommands?.commands).toEqual([
+      { name: "compress" },
+      { name: "help" },
+      { name: "init" },
+    ]);
+
+    query.emit({
+      type: "system",
+      subtype: "init",
+      uuid: "init-1",
+      session_id: opened.sessionId,
+      model: "qwen-max",
+      slash_commands: ["compress", "/review", "my-skill"],
+      skills: ["my-skill"],
+    } as SDKMessage);
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toEqual({
+      commands: [{ name: "compress" }, { name: "review" }, { name: "my-skill" }],
+      skillNames: new Set(["my-skill"]),
+    });
+
+    await transport.close();
   });
 });

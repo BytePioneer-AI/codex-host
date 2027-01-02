@@ -63,6 +63,7 @@ import {
   isSshPeer,
   parseSshHostInput,
   resolveSshUser,
+  sshConfigHostFields,
   type RemotePeerSshConfigHost,
   type RemotePeerSshConnectParams,
   type RemotePeerSshTestResult,
@@ -73,6 +74,10 @@ import css from "./RemotePeersPanel.module.css";
 export { EditPeerModal, errorMessageOf, TRANSPORT_LABEL, type RemotePeersTranslate };
 
 const AUTO_PROBE_DEBOUNCE_MS = 400;
+
+function revealSshFeedback(element: HTMLElement | null): void {
+  element?.scrollIntoView({ block: "nearest" });
+}
 
 function hasCompleteConnectionLink(raw: string): boolean {
   const trimmed = raw.trim();
@@ -151,11 +156,23 @@ export function AddPeerModal({
   const [sshSessionId] = useState(() => randomUUID());
   const [sshConfigHosts, setSshConfigHosts] = useState<RemotePeerSshConfigHost[]>([]);
   const [sshSelectedConfigAlias, setSshSelectedConfigAlias] = useState("");
-  const [sshHost, setSshHost] = useState("");
-  const [sshUser, setSshUser] = useState(DEFAULT_SSH_USER);
-  const [sshPort, setSshPort] = useState("22");
-  const [sshIdentityFile, setSshIdentityFile] = useState("");
-  const [sshPassword, setSshPassword] = useState("");
+  const [sshFields, setSshFields] = useState({
+    host: "",
+    user: DEFAULT_SSH_USER,
+    port: "22",
+    identityFile: "",
+    password: "",
+  });
+  const {
+    host: sshHost,
+    user: sshUser,
+    port: sshPort,
+    identityFile: sshIdentityFile,
+    password: sshPassword,
+  } = sshFields;
+  const updateSshFields = useCallback((patch: Partial<typeof sshFields>) => {
+    setSshFields((current) => ({ ...current, ...patch }));
+  }, []);
   const [sshInstallAuthorizedKey, setSshInstallAuthorizedKey] = useState(true);
   const [sshTestResult, setSshTestResult] = useState<RemotePeerSshTestResult | null>(null);
   const [sshSetupStep, setSshSetupStep] = useState<SshSetupStepState | null>(null);
@@ -195,18 +212,18 @@ export function AddPeerModal({
     return () => {
       mountedRef.current = false;
       testSeqRef.current += 1;
-      setSshPassword("");
+      updateSshFields({ password: "" });
     };
-  }, []);
+  }, [updateSshFields]);
 
   useEffect(() => {
     if (!isSshTab || sshConfigLoadedRef.current) return;
-    sshConfigLoadedRef.current = true;
     let cancelled = false;
     void peersApi
       .listSshConfigHosts()
       .then((result) => {
         if (!cancelled && mountedRef.current) {
+          sshConfigLoadedRef.current = true;
           setSshConfigHosts(result.hosts);
         }
       })
@@ -226,9 +243,9 @@ export function AddPeerModal({
   const projectsListId = useId();
 
   const closeAndClearSecrets = useCallback((): void => {
-    setSshPassword("");
+    updateSshFields({ password: "" });
     onClose();
-  }, [onClose]);
+  }, [onClose, updateSshFields]);
 
   const resetProbeState = useCallback((): void => {
     testSeqRef.current += 1;
@@ -252,7 +269,7 @@ export function AddPeerModal({
     if (next === connectionTab || modalBusy) return;
     setConnectionTab(next);
     if (next !== "ssh") {
-      setSshPassword("");
+      updateSshFields({ password: "" });
     }
     resetProbeState();
     resetSshProbeState();
@@ -264,22 +281,19 @@ export function AddPeerModal({
     if (!alias) return;
     const entry = sshConfigHosts.find((item) => item.alias === alias);
     if (!entry) return;
-    setSshHost(entry.alias);
-    setSshUser(entry.user ?? "");
-    setSshPort(entry.port !== undefined ? String(entry.port) : "22");
-    setSshIdentityFile(entry.identityFile ?? "");
+    updateSshFields(sshConfigHostFields(entry));
   };
 
   const handleSshHostBlur = (): void => {
     const parsed = parseSshHostInput(sshHost);
     if (parsed.host && parsed.host !== sshHost.trim()) {
-      setSshHost(parsed.host);
+      updateSshFields({ host: parsed.host });
     }
     if (parsed.user && (sshUser.trim() === "" || sshUser.trim() === DEFAULT_SSH_USER)) {
-      setSshUser(parsed.user);
+      updateSshFields({ user: parsed.user });
     }
     if (parsed.port !== undefined && (sshPort.trim() === "" || sshPort.trim() === "22")) {
-      setSshPort(String(parsed.port));
+      updateSshFields({ port: String(parsed.port) });
     }
   };
 
@@ -532,7 +546,7 @@ export function AddPeerModal({
       try {
         await peersApi.addSsh(built.params);
         if (seq !== testSeqRef.current || !mountedRef.current) return;
-        setSshPassword("");
+        updateSshFields({ password: "" });
         dispatchRemotePeersUpdated();
         await onAdded();
         closeAndClearSecrets();
@@ -621,7 +635,7 @@ export function AddPeerModal({
       setFormError(null);
       try {
         await peersApi.addSsh(built.params);
-        setSshPassword("");
+        updateSshFields({ password: "" });
         dispatchRemotePeersUpdated();
         await onAdded();
         closeAndClearSecrets();
@@ -755,7 +769,11 @@ export function AddPeerModal({
       }}
       title={t("remotePeers.addTitle")}
       closeLabel={t("connectDevices.close")}
-      className={css.addModal}
+      className={
+        isSshTab && !inSshSetupStep && sshConfigHosts.length > 0
+          ? `${css.addModal} ${css.sshConfigModal}`
+          : css.addModal
+      }
       footer={
         inSshSetupStep ? (
           <>
@@ -859,7 +877,7 @@ export function AddPeerModal({
                 onSelectConfigHost={handleSelectSshConfigHost}
                 host={sshHost}
                 onHostChange={(next) => {
-                  setSshHost(next);
+                  updateSshFields({ host: next });
                   if (sshSelectedConfigAlias && next !== sshSelectedConfigAlias) {
                     setSshSelectedConfigAlias("");
                   }
@@ -868,28 +886,29 @@ export function AddPeerModal({
                 onHostBlur={handleSshHostBlur}
                 user={sshUser}
                 onUserChange={(next) => {
-                  setSshUser(next);
+                  updateSshFields({ user: next });
                   resetSshProbeState();
                 }}
                 port={sshPort}
                 onPortChange={(next) => {
-                  setSshPort(next);
+                  updateSshFields({ port: next });
                   resetSshProbeState();
                 }}
                 identityFile={sshIdentityFile}
                 onIdentityFileChange={(next) => {
-                  setSshIdentityFile(next);
+                  updateSshFields({ identityFile: next });
                   resetSshProbeState();
                 }}
                 password={sshPassword}
                 onPasswordChange={(next) => {
-                  setSshPassword(next);
+                  updateSshFields({ password: next });
                   resetSshProbeState();
                 }}
                 installAuthorizedKey={sshInstallAuthorizedKey}
                 onInstallAuthorizedKeyChange={setSshInstallAuthorizedKey}
                 disabled={modalBusy}
                 testResult={sshTestResult}
+                testResultRef={revealSshFeedback}
                 t={t}
               />
             </div>
@@ -1210,7 +1229,7 @@ export function AddPeerModal({
           )}
 
           {formError !== null && (
-            <p className={css.error} role="alert">
+            <p ref={isSshTab ? revealSshFeedback : undefined} className={css.error} role="alert">
               {formError}
             </p>
           )}

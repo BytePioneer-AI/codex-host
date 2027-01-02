@@ -5,6 +5,7 @@ import {
   listBadgeSessions,
   ShellBadgeTracker,
   type BadgeSessionStatus,
+  type BadgeRoomStatus,
   type ShellBadgeSource,
 } from "../src/client/shell-badge.ts";
 import {
@@ -26,12 +27,17 @@ const splitPane = { ...summary, retainedBy: { splitPane: 1 } };
 function fixture() {
   const sessions = new Map<string, NonNullable<ReturnType<ShellBadgeSource["session"]>>>();
   const statuses = new Map<string, BadgeSessionStatus>();
+  const rooms: BadgeRoomStatus[] = [];
+  const delegates = new Set<string>();
   const archived = new Set<string>();
   const window = { focused: false };
   const coverage = { covered: false };
   const visibleSplitPanes = new Set<string>();
   const source: ShellBadgeSource = {
     statuses: () => statuses,
+    rooms: () => rooms,
+    isGroupDelegate: (id) => delegates.has(id),
+    isViewingRoom: (id) => id === "selected-room",
     session: (id) => sessions.get(id),
     isArchived: (id) => archived.has(id),
     isFocused: () => window.focused,
@@ -63,6 +69,8 @@ function fixture() {
     source,
     sessions,
     statuses,
+    rooms,
+    delegates,
     archived,
     window,
     coverage,
@@ -73,6 +81,55 @@ function fixture() {
 }
 
 describe("listBadgeSessions", () => {
+  it("mixes unread rooms with sessions by recency after waiting sessions", () => {
+    const { source, sessions, statuses, rooms, window } = fixture();
+    window.focused = true;
+    sessions.set("waiting", background);
+    statuses.set("waiting", pending);
+    sessions.set("done", { ...background, updatedAt: 3 });
+    statuses.set("done", unread);
+    rooms.push(
+      { roomId: "selected-room", title: "Selected", unread: true, updatedAt: 8 },
+      { roomId: "read", title: "Read", unread: false, updatedAt: 9 },
+      { roomId: "team", title: "Team", unread: true, updatedAt: 5 },
+    );
+    expect(listBadgeSessions(source, new Set())).toEqual([
+      { sessionId: "waiting", title: "Session", waiting: true },
+      { roomId: "team", title: "Team", waiting: false },
+      { sessionId: "done", title: "Session", waiting: false },
+    ]);
+  });
+
+  it("counts a background room notification once and clears it on focus, read or removal", async () => {
+    const { sessions, rooms, window, shell, tracker } = fixture();
+    sessions.set("speaker", mainView);
+    const room = { roomId: "selected-room", title: "Team", unread: false, updatedAt: 1 };
+    rooms.push(room);
+    await tracker.refreshSettings();
+    const notify = () => tracker.record({ sessionId: "speaker", roomId: room.roomId });
+    notify();
+    notify();
+    expect(shell.lists.at(-1)).toEqual([{ roomId: room.roomId, title: "Team", waiting: false }]);
+    room.unread = true;
+    tracker.sync();
+    expect(shell.counts.at(-1)).toBe(1);
+    window.focused = true;
+    tracker.sync();
+    room.unread = false;
+    window.focused = false;
+    tracker.sync();
+    expect(shell.counts.at(-1)).toBe(0);
+    notify();
+    tracker.markRoomsRead([room.roomId]);
+    expect(shell.counts.at(-1)).toBe(0);
+    notify();
+    rooms.pop();
+    tracker.sync();
+    rooms.push(room);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0, 1, 0, 1, 0]);
+  });
+
   it("unions unread completions, pending interactions and notifications by session", () => {
     const { source, sessions, statuses } = fixture();
     for (const id of ["unread", "pending", "notified", "all", "idle"]) sessions.set(id, background);
@@ -159,6 +216,21 @@ describe("isMainViewCoveredByPanel", () => {
 });
 
 describe("notification delivery with the badge tracker", () => {
+  it("drops background main-view completion notifications when group lineage arrives, preserving interaction alerts", async () => {
+    const { sessions, delegates, shell, tracker } = fixture();
+    sessions.set("child", mainView);
+    await tracker.refreshSettings();
+    tracker.record({ sessionId: "child", kind: "turn" });
+    expect(shell.counts.at(-1)).toBe(1);
+    delegates.add("child");
+    tracker.sync();
+    expect(shell.counts.at(-1)).toBe(0);
+    tracker.record({ sessionId: "child", kind: "turn" });
+    expect(shell.counts.at(-1)).toBe(0);
+    tracker.record({ sessionId: "child", kind: "question" });
+    expect(shell.counts.at(-1)).toBe(1);
+  });
+
   it("delivers and counts a main-view session while a panel covers it", async () => {
     const { tracker, shell, source, sessions, window, coverage } = fixture();
     const deliver = (sessionId: string): boolean =>

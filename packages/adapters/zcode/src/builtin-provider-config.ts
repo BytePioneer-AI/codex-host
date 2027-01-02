@@ -33,14 +33,16 @@ async function readRevision(file: string): Promise<number | undefined> {
 }
 
 /**
- * Finds the builtin Provider config ZCode Desktop keeps for the installed App version when it is
- * newer than the file bundled in the App.
+ * Finds the builtin Provider config ZCode Desktop keeps for the installed App version when its
+ * revision is at least as new as the file bundled in the App.
  *
  * Desktop refreshes the bundled config from its Endpoint into
  * `{dataRoot}/runtime/provider/<platform>/<App version>/endpoint-<key>/zcode-builtin.json` and
- * starts its CLI with that file, so a Model added after the App shipped exists only there. Among
- * the Endpoint files of the installed App version the highest revision wins. Returns `undefined`
- * when none is newer than the bundled file, leaving the bundled file in use.
+ * starts its CLI with that file, so a Model added after the App shipped exists only there and the
+ * CLI can acquire file locks beside the writable user-directory copy (avoiding read-only install
+ * directory lock retries on Windows). Among the Endpoint files of the installed App version the
+ * highest revision wins. Returns `undefined` when no copy is at least as new as the bundled file,
+ * leaving the bundled file in use.
  */
 export async function resolveDesktopBuiltinProviderConfig(
   dataRoot: string,
@@ -62,5 +64,5 @@ export async function resolveDesktopBuiltinProviderConfig(
       }
     }
   }
-  return newest && newest.revision > bundledRevision ? newest.file : undefined;
+  return newest && newest.revision >= bundledRevision ? newest.file : undefined;
 }

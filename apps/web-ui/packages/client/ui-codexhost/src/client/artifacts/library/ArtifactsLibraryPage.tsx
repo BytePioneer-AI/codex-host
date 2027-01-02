@@ -20,6 +20,7 @@ import {
   WorkflowIcon,
 } from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   ARTIFACT_TRASH_RETENTION_DAYS,
   type ArtifactSummary,
@@ -76,7 +77,11 @@ import {
   type ArtifactLibraryFilters,
   type LibraryLayoutMode,
 } from "./library-filters.ts";
-import { useArtifactsLibrary, type LibraryTab } from "./use-artifacts-library.ts";
+import {
+  useArtifactsLibrary,
+  useLibraryOriginSummaries,
+  type LibraryTab,
+} from "./use-artifacts-library.ts";
 import {
   computeOriginMorph,
   MOTION_EASE_IN,
@@ -89,6 +94,7 @@ import css from "./ArtifactsLibraryPage.module.css";
 
 export interface ArtifactsLibraryPageFace {
   readonly sessionsList?: HostObservable<SessionListState> | undefined;
+  readonly loadSessionSummary?: ((id: SessionId) => Promise<void>) | undefined;
   readonly onOpenSession?: ((sessionId: string) => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }
@@ -154,6 +160,7 @@ export function buildBlankArtifactDraft(params: {
 
 export function ArtifactsLibraryPage({
   sessionsList,
+  loadSessionSummary,
   onOpenSession,
   onClose,
   t,
@@ -301,9 +308,13 @@ export function ArtifactsLibraryPage({
     [lib.activeShares],
   );
 
-  const libraryItems = useMemo(
+  const { items: libraryItems, missingOriginIds } = useMemo(
     () => resolveLibraryProjects(lib.items, sessionsState.byId),
     [lib.items, sessionsState.byId],
+  );
+  useLibraryOriginSummaries(
+    missingOriginIds,
+    !isTrash && sessionsState.phase === "ready" ? loadSessionSummary : undefined,
   );
   const availableProjects = useMemo(() => extractLibraryProjects(libraryItems), [libraryItems]);
 

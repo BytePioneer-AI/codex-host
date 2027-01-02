@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconChevronDownOutlineRegular,
-  IconFolderOpenOutlineRegular,
   IconShareOutlineRegular,
   Menu,
   Toast,
@@ -15,6 +14,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { DocumentDownload, useFileDownloadState } from "./DocumentDownload.tsx";
 import { isActiveDownloadPhase, type WorkspaceDownloadManager } from "./workspace-downloads.ts";
+import { OpenFolderButton } from "./OpenFolderButton.tsx";
 import css from "./DocumentOpenWith.module.css";
 
 /** One registered Host application, as `session.workspacePathApplications` reports it. */
@@ -180,17 +180,11 @@ export function DocumentOpenWith({
   if (applications !== undefined && applications.length === 0) {
     return (
       <>
-        <Tooltip label={t("file.openFolder")} side="bottom" delayMs={500}>
-          <button
-            type="button"
-            className={css.tool}
-            aria-label={t("file.openFolder")}
-            disabled={busy}
-            onClick={reveal}
-          >
-            <IconFolderOpenOutlineRegular />
-          </button>
-        </Tooltip>
+        <OpenFolderButton
+          absolutePath={absolutePath}
+          revealFolder={(path) => openPath({ sessionId, path, action: "reveal" })}
+          t={t}
+        />
         {downloadControl}
         {toast && <Toast key={toast.seq} text={toast.text} onDone={() => setToast(null)} />}
       </>

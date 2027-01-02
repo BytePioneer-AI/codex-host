@@ -6,12 +6,19 @@ import type { RemoteGroupPeer } from "./groups.ts";
 import {
   buildGroupPeer,
   buildMemberHostMeta,
+  buildPeerSummary,
   buildSchedulePeer,
   PeerAuxiliaryChangeChannels,
 } from "./peer-host-views.ts";
 import type { RemoteSchedulePeer } from "./schedules.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { executeSshPeerUpdate, getEditablePeer } from "./peer-host-editable.ts";
+import {
+  peerNotificationGrant,
+  requireLocalPeerAdmin,
+  syncPeerNotificationGrants,
+  updatePeerNotificationGrant,
+} from "./peer-host-grants.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
 import { createPeerAccountBinding } from "./peer-account-binding.ts";
 import { enablePeerRelay } from "./peer-relay-enable.ts";
@@ -76,8 +83,6 @@ import { translateContentTextParts, translateThreadLinksFromPeer } from "./peer-
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
 import { requestOf } from "./store.ts";
 import type { RemoteSessionCall } from "./remote-session-delivery.ts";
-
-const MAX_LINKED_PEER_IDS = 128;
 
 const peerNodeId = (client: PeerHostClient) =>
   client.manifest ? client.manifest.nodeId : client.record.nodeId;
@@ -208,7 +213,8 @@ export class PeerHostManager {
     const targets = hostId
       ? ([this.client(hostId)].filter(Boolean) as PeerHostClient[])
       : [...this.clients.values()];
-    if (this.nameSync.syncFromManifests(targets)) this.store.save(this.records());
+    const revoked = syncPeerNotificationGrants(targets);
+    if (this.nameSync.syncFromManifests(targets) || revoked) this.store.save(this.records());
     for (const client of targets) this.auxChanges.syncGroupRoutes(client);
     this.events.emit(c.REMOTE_PEERS_CHANGED_EVENT);
     this.onChange?.(hostId);
@@ -269,6 +275,10 @@ export class PeerHostManager {
       ...(handshake.nodeId !== undefined ? { nodeId: handshake.nodeId } : {}),
       updatedAt: new Date().toISOString(),
     };
+    if (nodeChanged && active.record.extensionNotifications) {
+      active.record.extensionNotifications = false;
+      syncPeerNotificationGrants([active]);
+    }
     this.store.save(this.records());
   }
 
@@ -617,6 +627,10 @@ export class PeerHostManager {
     return peerId === undefined ? undefined : this.peerHosts.get(peerId);
   }
 
+  extensionNotificationGrant(hostId: string): object | undefined {
+    return peerNotificationGrant(this.client(hostId));
+  }
+
   /** Live display metadata for a configured remote Peer (including offline/disabled states). */
   memberHostMeta(hostId: string): c.GroupMemberRemoteHost | undefined {
     const client = this.client(hostId);
@@ -708,9 +722,10 @@ export class PeerHostManager {
       if (verifiedNodeId !== undefined) {
         nextRecord.nodeId = verifiedNodeId;
       }
-      if (this.clients.get(peerId) !== client) {
+      if (this.clients.get(peerId) !== client || client.record !== old) {
         throw new RpcError("remote/offline", "Remote peer changed during Relay v2 switch");
       }
+      updatePeerNotificationGrant(old, nextRecord, verifiedNodeId);
       this.assertUniquePeer(nextRecord.origin, peerId, nextRecord.nodeId, nextRecord.relayV2);
       this.store.save(this.records().map((r) => (r.peerId === peerId ? nextRecord : r)));
       installedClient = this.install(nextRecord, candidateClient, undefined, candidateTunnel);
@@ -802,27 +817,8 @@ export class PeerHostManager {
   }
 
   private summarize(client: PeerHostClient): c.RemotePeerSummary {
-    const base = client.summary();
     const upgrade = this.upgrades.stateOf(client.record.peerId);
-    const peerNodes = client.manifest?.peerNodes;
-    if (peerNodes === undefined) {
-      return upgrade === undefined ? base : { ...base, upgrade };
-    }
-    const remoteNodeIds = new Set(Object.values(peerNodes));
-    const linkedPeerIds: string[] = [];
-    for (const other of this.clients.values()) {
-      if (linkedPeerIds.length >= MAX_LINKED_PEER_IDS) break;
-      if (other.record.peerId === client.record.peerId) continue;
-      const otherNodeId = other.manifest?.nodeId ?? other.record.nodeId;
-      if (otherNodeId !== undefined && remoteNodeIds.has(otherNodeId)) {
-        linkedPeerIds.push(other.record.peerId);
-      }
-    }
-    return {
-      ...base,
-      linkedPeerIds,
-      ...(upgrade === undefined ? {} : { upgrade }),
-    };
+    return buildPeerSummary(client, this.clients.values(), upgrade);
   }
 
   private async reconnectSshPeerClient(
@@ -911,6 +907,7 @@ export class PeerHostManager {
       if (this.reconnectInFlight.get(peerId) === inFlightEntry) {
         this.reconnectInFlight.delete(peerId);
       }
+      updatePeerNotificationGrant(client.record, nextRecord, nextClient.manifest?.nodeId);
       this.store.save(this.records().map((r) => (r.peerId === peerId ? nextRecord : r)));
       const installed = this.install(nextRecord, nextClient, nextTunnel);
       this.changed(installed.hostId);
@@ -1312,6 +1309,7 @@ export class PeerHostManager {
             ...(nodeId === undefined ? {} : { nodeId }),
           };
         }
+        updatePeerNotificationGrant(old, candidate.record, nodeId);
         this.store.save(
           this.records().map((r) => (r.peerId === old.peerId ? candidate.record : r)),
         );
@@ -1991,6 +1989,7 @@ export class PeerHostManager {
             return { removed: true };
           case "update": {
             const p = c.remotePeerUpdateParamsSchema.parse(input);
+            if (p.extensionNotifications !== undefined) requireLocalPeerAdmin(ctx);
             const old = client.record;
             if (isSshPeerRecord(old)) {
               return executeSshPeerUpdate({
@@ -2043,7 +2042,7 @@ export class PeerHostManager {
                 : old;
             if (conn.origin !== old.origin) {
               await this.check(conn.origin, conn.relayV2);
-              if (this.get(peerId) !== client) throw Error("Peer changed");
+              if (this.get(peerId) !== client || client.record !== old) throw Error("Peer changed");
             }
             const nextColor = p.color === undefined ? old.color : (p.color ?? undefined);
             const record: PeerRecord = {
@@ -2100,13 +2099,18 @@ export class PeerHostManager {
                   throw e;
                 }
               }
-              if (this.clients.get(peerId) !== client) {
+              if (this.clients.get(peerId) !== client || client.record !== old) {
                 probedClient?.close();
                 probedRelayV2Tunnel?.close();
                 throw Error("Peer changed");
               }
             }
             try {
+              const nodeId =
+                conn.origin === old.origin && conn.token === old.token
+                  ? record.nodeId
+                  : probedClient?.manifest?.nodeId;
+              updatePeerNotificationGrant(old, record, nodeId, p.extensionNotifications);
               this.assertUniquePeer(record.origin, peerId, record.nodeId, record.relayV2);
               this.store.save(this.records().map((r) => (r.peerId === peerId ? record : r)));
             } catch (error) {

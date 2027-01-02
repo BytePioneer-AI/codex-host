@@ -1,8 +1,10 @@
 package ai.bytepioneer.codexhost.android
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.os.Build
 import androidx.annotation.AnyThread
 import androidx.annotation.DrawableRes
@@ -61,16 +63,39 @@ internal object LauncherIcons {
     }
 
     // A pre-33 process can stop between the two writes. Keep the entry the user launched.
-    fun resolveForLaunch(context: Context, launched: ComponentName?): LauncherIcon =
+    fun resolveForLaunch(activity: Activity, launched: ComponentName?): LauncherIcon =
         runCatching {
-            val enabled = active(context)
-            val keep = enabled.find { it.component(context) == launched }
+            val enabled = active(activity)
+            val keep = enabled.find { it.component(activity) == launched }
                 ?: enabled.firstOrNull() ?: LauncherIcon.CLASSIC
-            if (enabled.size != 1) select(context, keep)
+            if (enabled.size != 1) {
+                select(activity, keep)
+            } else if (keep != LauncherIcon.CLASSIC) {
+                // Also cover icons selected before the app supplied explicit splash themes.
+                applySplashTheme(activity, keep)
+            }
             keep
         }.getOrDefault(LauncherIcon.CLASSIC)
 
-    fun select(context: Context, target: LauncherIcon) {
+    fun select(activity: Activity, target: LauncherIcon) {
+        selectAlias(activity, target)
+        applySplashTheme(activity, target)
+    }
+
+    // Some launchers use the application icon instead of the activity alias for the splash.
+    private fun applySplashTheme(activity: Activity, icon: LauncherIcon) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val theme = when (icon) {
+            LauncherIcon.CLASSIC -> Resources.ID_NULL
+            LauncherIcon.WHITE -> R.style.Theme_Codexhost_SplashWhite
+            LauncherIcon.WAVE -> R.style.Theme_Codexhost_SplashWave
+            LauncherIcon.MIDNIGHT -> R.style.Theme_Codexhost_SplashMidnight
+        }
+        // A system theme override is optional and must never undo a successful alias switch.
+        runCatching { activity.splashScreen.setSplashScreenTheme(theme) }
+    }
+
+    private fun selectAlias(context: Context, target: LauncherIcon) {
         val manager = context.packageManager
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             selectSequentially(target, { active(context) }) { icon, state ->

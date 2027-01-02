@@ -29,7 +29,9 @@ When the connected Web UI and WebView support the picker, **Settings → Appeara
 
 The computer list, computer switcher and connecting screen use the phone's home screen icon even before a Web session is available. The bundled official relay shell also uses it for its connecting and pairing screens. Standalone browsers and self-hosted pages keep their own icons. Connection errors keep their warning symbol. Classic remains the default and the APK icon.
 
-The classic launcher alias retains the original `HostListActivity` component name for upgrades. Each alias starts the same task through a short-lived activity so switching icons can preserve the open session. For the otter icons, private aliases of `ComputersActivity` supply the system splash icon on Android 12 and later. These aliases stay enabled and have no launcher entries. Some launchers take time to refresh or move the icon.
+The classic launcher alias retains the original `HostListActivity` component name for upgrades. Each alias starts the same task through a short-lived activity so switching icons can preserve the open session. The private aliases of `ComputersActivity` stay enabled and have no launcher entries. Some launchers take time to refresh or move the icon.
+
+On Android 12 and later, the app also sets the system splash theme for the chosen otter in case the system ignores the activity alias icon. Selecting Classic restores the default theme. The device launcher may still draw its own opening animation.
 
 ## Pairing and security
 

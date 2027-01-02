@@ -308,22 +308,27 @@ describe("ZCode installation discovery", () => {
     return { appDir, bundled };
   }
 
-  it("prefers the builtin Provider config ZCode Desktop refreshed for the installed App version", async () => {
-    const { appDir } = await bundleRevision(44);
-    const refreshed = await writeDesktopBuiltinConfig(
-      root,
-      "3.14.4",
-      "endpoint-a",
-      builtinConfig(48),
-    );
+  it.each([
+    { reason: "newer than", revision: 48 },
+    { reason: "equal to", revision: 44 },
+  ])(
+    "prefers the writable builtin Provider config ZCode Desktop refreshed when its revision is $reason bundled",
+    async ({ revision }) => {
+      const { appDir } = await bundleRevision(44);
+      const refreshed = await writeDesktopBuiltinConfig(
+        root,
+        "3.14.4",
+        "endpoint-a",
+        builtinConfig(revision),
+      );
 
-    const installation = await resolveInstallation({ HOME: root }, appDir, "darwin");
+      const installation = await resolveInstallation({ HOME: root }, appDir, "darwin");
 
-    expect(installation.builtinProviderConfig).toBe(refreshed);
-  });
+      expect(installation.builtinProviderConfig).toBe(refreshed);
+    },
+  );
 
   it.each([
-    { reason: "it is not newer", appVersion: "3.14.4", content: () => builtinConfig(44) },
     { reason: "it is older", appVersion: "3.14.4", content: () => builtinConfig(40) },
     {
       reason: "it belongs to another App version",

@@ -1,109 +1,44 @@
-name: Bug report / 缺陷报告
-description: 报告 codexhost、Desktop 接入或 Harness 使用中的问题。
+name: Bug report · 报告问题
+description: Report an issue in CodexHost Desktop, Codex Desktop, Mobile, or Remote connections. · 反馈 CodexHost 桌面端、Codex 官方客户端、手机端或远程连接中的问题。
 title: "[Bug] "
 labels: [bug]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        感谢反馈！不清楚的版本可以填写“未知”，不适用的字段可说明原因。
-        请区分 Harness、Model 和 Account；不要上传 Token、Cookie、认证文件或未脱敏日志。
-  - type: dropdown
-    id: area
-    attributes:
-      label: Area
-      description: 主要影响哪个领域？不确定可以选 Other / Unknown。
-      options:
-        - Other / Unknown
-        - Desktop / Renderer
-        - Harness Adapter
-        - Thread / History
-        - Accounts / Usage
-        - Install / Update
-        - Remote
-        - Documentation
-    validations:
-      required: true
   - type: textarea
     id: summary
     attributes:
-      label: Summary
-      description: 简要说明问题及影响。
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: Expected behavior
-      description: 你期望看到什么？
-    validations:
-      required: true
-  - type: textarea
-    id: actual
-    attributes:
-      label: Actual behavior
-      description: 实际发生了什么？可附脱敏截图或错误文本。
-    validations:
-      required: true
-  - type: textarea
-    id: reproduction
-    attributes:
-      label: Reproduction
-      description: 最小复现步骤；偶发问题可说明观察到的触发条件。
-    validations:
-      required: true
-  - type: input
-    id: version
-    attributes:
-      label: codexhost version
-      placeholder: "例如 0.6.1，或源码 commit SHA；未知也可说明"
-    validations:
-      required: true
-  - type: input
-    id: desktop
-    attributes:
-      label: Codex Desktop version
-      description: 尽可能提供完整版本和 build；不是 Model 名称。
-    validations:
-      required: true
-  - type: input
-    id: os
-    attributes:
-      label: OS / Architecture
-      placeholder: "例如 Windows 11 x64、macOS arm64、Ubuntu 22.04 arm64"
+      label: What happened & how to reproduce · 发生了什么、怎么复现
+      description: What you did, what went wrong, and how to reproduce it (screenshots welcome). / 做了什么、看到什么异常、如何复现（可直接拖入截图）。
     validations:
       required: true
   - type: dropdown
-    id: installation
+    id: surface
     attributes:
-      label: Installation
+      label: Where did it happen? · 在哪个端出的问题
+      description: Pick every surface where you saw it. / 可多选。
+      multiple: true
       options:
-        - npm
-        - macOS DMG
-        - Windows installer
-        - Source / 源码
-        - Other / Unknown
+        - CodexHost Desktop · CodexHost 桌面客户端
+        - Codex Desktop · Codex 官方客户端
+        - Mobile (iOS / Android) · 手机端
+        - Remote / SSH · 远程主机或 SSH
+        - Not sure · 不确定
     validations:
       required: true
   - type: input
-    id: harness
+    id: env
     attributes:
-      label: Harness / Version
-      description: 例如 Codex、Claude Code、Pi 及原生 CLI 版本；不是 Model 名称。
-      placeholder: "Harness 名称和版本，或不适用／未知"
+      label: Version & System · 版本与系统
+      description: Check Settings → About for the version; write "unknown" if unsure. / 可在「设置 → 关于」查看版本号，不清楚可填未知。
+      placeholder: "e.g. 0.71.0, macOS / Windows 11 / Linux"
     validations:
       required: true
-  - type: dropdown
-    id: connection
+  - type: input
+    id: agent
     attributes:
-      label: Connection
-      options:
-        - Local
-        - SSH
-        - Remote Control
-        - Other / Unknown
+      label: Agent / CLI (optional) · 用的是哪个 Agent（选填）
+      placeholder: "e.g. Codex / Claude Code / Antigravity / N/A"
   - type: textarea
     id: logs
     attributes:
-      label: Redacted logs / Screenshots
-      description: 可选。只保留相关片段；隐藏凭据、个人信息及私有项目内容。
+      label: Error text or logs (optional) · 报错信息或脱敏日志（选填）
+      render: text

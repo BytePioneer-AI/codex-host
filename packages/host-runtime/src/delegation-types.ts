@@ -633,6 +633,8 @@ export interface DelegationControlRegistration extends DelegationControlApi {
   delegationParent?(threadId: string): Promise<string | undefined>;
   /** Active native Codex Thread IDs eligible to authenticate with the shared Runtime token. */
   activeNativeThreadIds?(): string[] | Promise<string[]>;
+  /** Live official turns only, even on a proxy without its own Group Room host. */
+  liveGroupNativeThreadIds?(): readonly string[];
   /** Resolve Role/Group/Harness display metadata for sidebar browser HUD labeling. */
   resolveSidebarBrowserThreadMetadata?(
     threadId: string,

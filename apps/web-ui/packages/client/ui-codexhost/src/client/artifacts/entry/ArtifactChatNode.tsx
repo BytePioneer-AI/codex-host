@@ -1,4 +1,4 @@
-/** Conversation stream card with compact header and framed real-content ArtifactMiniPaper preview. */
+/** Compact artifact row shared by conversations and group timelines. */
 import {
   memo,
   useCallback,
@@ -19,7 +19,7 @@ import { restoreDeletedArtifact } from "../artifacts-api.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import {
   artifactFormatExtensionBadge,
-  artifactKindIcon,
+  formatArtifactBytes,
   formatArtifactRelativeTime,
 } from "../artifact-format.ts";
 import kindCss from "../artifact-kind.module.css";
@@ -207,8 +207,10 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
     : t("version.label", { version });
 
   const kindLabel = t(`kind.${effectiveKind}`);
-  const formatBadge = artifactFormatExtensionBadge(effectiveEntryPath);
+  const formatBadge = liveSummary ? artifactFormatExtensionBadge(effectiveEntryPath) : null;
   const timeText = formatArtifactRelativeTime(time, t);
+  const showSpecimen = !liveSummary || effectiveKind === "document" || effectiveKind === "data";
+  const fileSize = version === liveHeadVersion ? liveSummary?.totalBytes : undefined;
   const compareTooltip = t("diff.compareLabel", { from: compareFrom, to: version });
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -225,6 +227,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
       role="button"
       tabIndex={0}
       aria-label={`${effectiveTitle} (${kindLabel} · ${actionLabel} · ${versionText})`}
+      aria-current={isActive || undefined}
       data-artifact-card={artifactId}
       data-artifact-kind={effectiveKind}
       data-artifact-action={action}
@@ -232,83 +235,11 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
       onClick={handleOpen}
       onKeyDown={handleCardKeyDown}
     >
-      <div className={css.header}>
-        <div className={css.titleRow}>
-          <span className={css.titleText} title={effectiveTitle}>
-            {effectiveTitle}
-          </span>
-
-          <div
-            className={css.actions}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            {canCompare && (
-              <Tooltip label={compareTooltip} side="top">
-                <button
-                  type="button"
-                  className={css.compareBtn}
-                  aria-label={compareTooltip}
-                  onClick={handleCompare}
-                >
-                  <UiIcon icon={GitDiffIcon} size={14} />
-                </button>
-              </Tooltip>
-            )}
-            {isActive ? (
-              <span className={css.viewingStatus}>
-                <span className={css.viewingDot} aria-hidden="true" />
-                <span>{t("history.viewing")}</span>
-              </span>
-            ) : (
-              <span className={css.openCue} aria-hidden="true">
-                <UiIcon icon={AltArrowRightIcon} size={15} />
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className={css.metaRow}>
-          <span className={css.kindMark} data-kind={effectiveKind}>
-            {artifactKindIcon(effectiveKind, 12)}
-            <span>{kindLabel}</span>
-          </span>
-          {formatBadge !== null && (
-            <span className={kindCss.formatBadge} data-artifact-format-badge={formatBadge}>
-              {formatBadge}
-            </span>
-          )}
-          <span className={css.metaSep} aria-hidden="true">
-            ·
-          </span>
-          <span className={css.metaAction}>{actionLabel}</span>
-          <span className={css.metaSep} aria-hidden="true">
-            ·
-          </span>
-          <span className={clsx(css.versionText, isUpdatedTransition && css.versionUpdated)}>
-            {versionText}
-          </span>
-          {timeText !== "" && (
-            <>
-              <span className={css.metaSep} aria-hidden="true">
-                ·
-              </span>
-              <span className={css.metaTime}>{timeText}</span>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className={css.previewStage}>
-        <div className={css.previewMat}>
-          <div
-            className={clsx(
-              css.previewPaper,
-              effectiveKind !== "diagram" && effectiveKind !== "image" && css.previewPaperFade,
-            )}
-            aria-hidden="true"
-            inert
-          >
+      <div className={css.thumbnail} aria-hidden="true" inert>
+        {showSpecimen ? (
+          <ArtifactSpecimen kind={effectiveKind} active={isActive} />
+        ) : (
+          <div className={css.previewPaper}>
             <ArtifactMiniPaper
               artifactId={artifactId}
               version={version}
@@ -316,12 +247,61 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
               kind={effectiveKind}
               title={effectiveTitle}
               excerpt={effectiveExcerpt}
-              totalBytes={liveSummary?.totalBytes}
               t={t}
             />
           </div>
-        </div>
+        )}
       </div>
+
+      <div className={css.header}>
+        <span className={css.titleText} title={effectiveTitle}>
+          {effectiveTitle}
+        </span>
+        <div className={css.metaRow}>
+          {formatBadge !== null ? (
+            <span className={kindCss.formatBadge} data-artifact-format-badge={formatBadge}>
+              {formatBadge}
+            </span>
+          ) : (
+            <span>{kindLabel}</span>
+          )}
+          {showSpecimen && fileSize !== undefined && fileSize > 0 && (
+            <span className={css.fileSize}>{formatArtifactBytes(fileSize)}</span>
+          )}
+          <span className={css.metaAction}>{actionLabel}</span>
+          <span className={clsx(css.versionText, isUpdatedTransition && css.versionUpdated)}>
+            {versionText}
+          </span>
+          {timeText !== "" && <span className={css.metaTime}>{timeText}</span>}
+        </div>
+        {isActive && (
+          <span className={css.viewingStatus}>
+            <span className={css.viewingDot} aria-hidden="true" />
+            {t("history.viewing")}
+          </span>
+        )}
+      </div>
+
+      {canCompare && (
+        <Tooltip label={compareTooltip} side="top">
+          <button
+            type="button"
+            className={css.compareBtn}
+            aria-label={compareTooltip}
+            onClick={(event) => {
+              event.stopPropagation();
+              handleCompare();
+            }}
+          >
+            <UiIcon icon={GitDiffIcon} size={14} />
+          </button>
+        </Tooltip>
+      )}
+      {!isActive && !canCompare && (
+        <span className={css.openCue} aria-hidden="true">
+          <UiIcon icon={AltArrowRightIcon} size={15} />
+        </span>
+      )}
     </div>
   );
 });

@@ -79,6 +79,7 @@ function setup(
   const overlay = vi.fn();
   const dock = { setBadge: vi.fn(), setMenu: vi.fn() };
   const openSession = vi.fn();
+  const openRoom = vi.fn();
   const commands: string[] = [];
   const createdBitmaps: Array<{
     buffer: Buffer;
@@ -142,6 +143,7 @@ function setup(
       getMainWindow: () => window as never,
       getWindowById: (id) => (id === "main" ? (window as never) : null),
       openSession,
+      openRoom,
       getWarnBeforeQuit: () => warnBeforeQuit,
       schedule: (callback) => {
         callback();
@@ -158,6 +160,7 @@ function setup(
     overlay,
     dock,
     openSession,
+    openRoom,
     commands,
     actions,
     window,
@@ -322,11 +325,12 @@ describe("tray and menu controller", () => {
   });
 
   it("lists the sessions behind the Dock badge and opens the clicked one", async () => {
-    const { controller, dock, openSession, actions } = setup("darwin");
+    const { controller, dock, openSession, openRoom, actions } = setup("darwin");
     const dockMenu = (): MenuItemConstructorOptions[] => dock.setMenu.mock.lastCall?.[0].template;
     controller.setBadgeCount(23, [
       { sessionId: "asks", title: "x".repeat(60), waiting: true },
       { sessionId: "done", title: "R&D notes", waiting: false },
+      { roomId: "team", title: "Team", waiting: false },
     ]);
     expect(dockMenu().map((item) => item.label ?? item.type)).toEqual([
       "Waiting for You",
@@ -334,16 +338,19 @@ describe("tray and menu controller", () => {
       "separator",
       "Completed",
       "\u2003R&&D notes",
-      "21 More",
+      "\u2003Team",
+      "20 More",
     ]);
     const click = (index: number) =>
       dockMenu()[index]!.click!(undefined as never, undefined as never, undefined as never);
     click(4);
+    click(5);
+    expect(openRoom.mock.calls).toEqual([["team"]]);
     expect(openSession.mock.calls).toEqual([["done"]]);
 
     // The Dock draws disabled items in faint gray, so the headings must stay enabled.
     const disabled = dockMenu().filter((item) => item.enabled === false);
-    expect(disabled.map((item) => item.label)).toEqual(["21 More"]);
+    expect(disabled.map((item) => item.label)).toEqual(["20 More"]);
     click(0);
     await vi.waitFor(() => expect(actions.showMain).toHaveBeenCalledTimes(1));
 

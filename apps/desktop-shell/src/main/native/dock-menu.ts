@@ -22,6 +22,7 @@ export interface DockMenuOptions {
   count: number;
   sessions: readonly BadgeSession[];
   openSession: (sessionId: string) => void;
+  openRoom: (roomId: string) => void;
   showMain: () => void;
 }
 
@@ -35,9 +36,9 @@ export function buildDockMenuTemplate(options: DockMenuOptions): MenuItemConstru
   const group = (heading: string, waiting: boolean): MenuItemConstructorOptions[] => {
     const items = sessions
       .filter((session) => session.waiting === waiting)
-      .map(({ sessionId, title }) => ({
+      .map(({ sessionId, roomId, title }) => ({
         label: sessionLabel(title),
-        click: () => openSession(sessionId),
+        click: () => (roomId === undefined ? openSession(sessionId) : options.openRoom(roomId)),
       }));
     if (items.length === 0) return [];
     // The Dock draws disabled items in faint gray, so a heading stays enabled.

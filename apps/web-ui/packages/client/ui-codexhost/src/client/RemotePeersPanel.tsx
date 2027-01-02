@@ -1492,10 +1492,10 @@ export function RemotePeersPanel({
           }}
         />
       )}
-
       {editingPeer !== null && (
         <EditPeerModal
           peer={editingPeer}
+          localWeb={localWeb}
           eventSource={selfEventSource}
           t={t}
           onClose={() => setEditingPeer(null)}

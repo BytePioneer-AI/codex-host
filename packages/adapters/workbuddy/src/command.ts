@@ -146,12 +146,13 @@ function forwardableRootFile(
   }
 }
 
-function migratedChinaAuthPath(
+function migratedAuthPath(
   root: string,
+  distribution: WorkBuddyDistribution,
   platform: NodeJS.Platform,
   dependencies: WorkBuddyInvocationDependencies,
 ): string | undefined {
-  const file = `${WORKBUDDY_DISTRIBUTIONS.cn.authenticationId}.info`;
+  const file = `${WORKBUDDY_DISTRIBUTIONS[distribution].authenticationId}.info`;
   const auth = targetPath(platform).join(root, "auth", file);
   try {
     (dependencies.lstat ?? lstatSync)(auth);
@@ -420,13 +421,10 @@ export function workBuddyInvocation(
       ? forwardableRootFile(rootSnapshot, platform, dependencies)
       : undefined;
   const authVariable = "CODEBUDDY_AUTH_FILE_PATH";
-  if (
-    bundle &&
-    distribution === "cn" &&
-    !platformEnvironmentValue(configuredEnvironment, authVariable, platform)?.trim()
-  ) {
-    const auth = migratedChinaAuthPath(
+  if (bundle && !platformEnvironmentValue(configuredEnvironment, authVariable, platform)?.trim()) {
+    const auth = migratedAuthPath(
       rootEnvironment.WORKBUDDY_CONFIG_DIR,
+      distribution,
       platform,
       dependencies,
     );

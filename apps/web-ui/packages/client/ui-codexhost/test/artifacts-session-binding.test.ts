@@ -275,7 +275,7 @@ describe("origin session resolution & library grouping", () => {
       },
     };
     expect(resolveOriginSession("scratch", sessions)).not.toHaveProperty("projectPath");
-    const rows = resolveLibraryProjects(items, sessions);
+    const { items: rows } = resolveLibraryProjects(items, sessions);
     expect(rows.map((row) => row.projectPath)).toEqual([
       "/repo/billing",
       "/remote/proj",
@@ -293,8 +293,50 @@ describe("origin session resolution & library grouping", () => {
         },
       },
     });
-    expect(resolveLibraryProjects(items, assigned("/atlas")).at(-1)?.projectPath).toBe("/atlas");
-    expect(resolveLibraryProjects(items, assigned(null)).at(-1)?.projectPath).toBeNull();
+    expect(resolveLibraryProjects(items, assigned("/atlas")).items.at(-1)?.projectPath).toBe(
+      "/atlas",
+    );
+    expect(resolveLibraryProjects(items, assigned(null)).items.at(-1)?.projectPath).toBeNull();
+  });
+
+  it("requests only unseen origins for legacy artifacts and groups them once the summary arrives", () => {
+    const items = [
+      makeArtifact({ id: "old", originThreadId: "history", projectPath: null }),
+      makeArtifact({ id: "diagram", originThreadId: "history", projectPath: " " }),
+      makeArtifact({ id: "saved", originThreadId: "other", projectPath: "/original" }),
+      makeArtifact({ id: "detached", originThreadId: null, projectPath: null }),
+      makeArtifact({ id: "scratch", originThreadId: "scratch", projectPath: null }),
+    ];
+    const known: SessionListState["byId"] = {
+      ["scratch" as SessionId]: {
+        ...makeSessionSummary("scratch", "Notes", "/temporary/work"),
+        projectionValues: {
+          sessionListMetadata: { blank: false, lastPromptAt: null, projectless: true },
+        },
+      },
+    };
+    expect(resolveLibraryProjects(items, known).missingOriginIds).toEqual(["history"]);
+    const loaded = {
+      ...known,
+      ["history" as SessionId]: {
+        ...makeSessionSummary("history", "Previous designs", "/worktree"),
+        projectionValues: {
+          sessionListMetadata: { blank: false, lastPromptAt: null, projectPath: "/atlas" },
+        },
+      },
+    };
+    const resolved = resolveLibraryProjects(items, loaded);
+    expect(resolved.missingOriginIds).toEqual([]);
+    expect(
+      groupArtifactsForLibrary(resolved.items, "project", { labels: LABELS }).map(
+        ({ title, count }) => [title, count],
+      ),
+    ).toEqual([
+      ["atlas", 2],
+      ["original", 1],
+      ["No project", 2],
+    ]);
+    expect(items[0]?.projectPath).toBeNull();
   });
 
   it("groups artifacts by session, project, and flat modes with deleted & unlinked handling", () => {

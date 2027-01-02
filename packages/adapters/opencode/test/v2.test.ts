@@ -82,8 +82,17 @@ function fixture(sessionInfo: SessionInfo = info, catalog = models) {
     messages.push(user());
     return { id: "inbox" };
   });
+  const command = vi.fn(async () => undefined);
   const compact = vi.fn(async () => ({ id: "compact" }));
   const interrupt = vi.fn(async () => ({ interrupted: true }));
+  const commandList = vi.fn(async () => ({
+    location: { directory: sessionInfo.location.directory },
+    data: [] as Array<{ name: string; description?: string }>,
+  }));
+  const skillList = vi.fn(async () => ({
+    location: { directory: sessionInfo.location.directory },
+    data: [] as Array<{ id: string; name: string; description?: string }>,
+  }));
   const client = {
     event: {
       subscribe: ({ signal }: { signal: AbortSignal }) => {
@@ -91,11 +100,14 @@ function fixture(sessionInfo: SessionInfo = info, catalog = models) {
         return native.outputs;
       },
     },
+    command: { list: commandList },
+    skill: { list: skillList },
     message: { list: vi.fn(async () => ({ data: structuredClone(messages), cursor: {} })) },
     session: {
       get: vi.fn(async () => structuredClone(sessionInfo)),
       active: vi.fn(async () => ({})),
       prompt,
+      command,
       compact,
       interrupt,
       form: { list: vi.fn(async () => []) },
@@ -103,7 +115,10 @@ function fixture(sessionInfo: SessionInfo = info, catalog = models) {
     },
     permission: { list: vi.fn(async (): Promise<PermissionRequest[]> => []), reply: vi.fn() },
   };
-  const connection = { options: { closeTimeoutMs: 20 }, close: vi.fn(async () => undefined) };
+  const connection = {
+    options: { closeTimeoutMs: 20, commandTimeoutMs: 50 },
+    close: vi.fn(async () => undefined),
+  };
   const session = new V2Session(
     client as unknown as OpenCodeClient,
     connection,
@@ -148,6 +163,9 @@ function fixture(sessionInfo: SessionInfo = info, catalog = models) {
     events,
     usage,
     prompt,
+    command,
+    commandList,
+    skillList,
     compact,
     interrupt,
     emit,
@@ -1514,6 +1532,200 @@ describe("OpenCode v2 Session lifecycle", () => {
       "unknown",
       "succeeded",
     ]);
+  });
+
+  it("discovers v2 live commands, filters excluded/skills, executes native session.command, and degrades on failure or timeout", async () => {
+    const adapter = new V2Adapter({});
+    expect(adapter.liveCommandCatalog).toBe(true);
+    expect(adapter.commandCatalog.source).toBe("static");
+
+    const f = fixture();
+    expect(f.session.commands.staticCatalog).toEqual(adapter.commandCatalog);
+    f.commandList.mockResolvedValue({
+      location: { directory: info.location.directory },
+      data: [
+        { name: "review", description: "Review code" },
+        { name: "clear", description: "Excluded lifecycle command" },
+        { name: "frontend-design", description: "Native skill" },
+      ],
+    });
+    f.skillList.mockResolvedValue({
+      location: { directory: info.location.directory },
+      data: [{ id: "skill-1", name: "frontend-design", description: "Native skill" }],
+    });
+    await f.start();
+
+    const listed = await f.session.commands.list();
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) throw new Error("Expected v2 live command list");
+    expect(f.commandList).toHaveBeenCalledWith({
+      location: { directory: info.location.directory },
+    });
+    expect(f.skillList).toHaveBeenCalledWith({
+      location: { directory: info.location.directory },
+    });
+    expect(listed.value.source).toBe("live");
+    expect(listed.value.commands.map(({ id, invocation }) => [id, invocation])).toEqual([
+      ["opencode.compact", "/compact"],
+      ["opencode.slash.review", "/review"],
+    ]);
+    expect(adapter.commandCatalog.commands).toHaveLength(1);
+
+    // Excluded and skill entries cannot be executed.
+    await expect(
+      f.session.commands.execute({
+        commandId: "opencode.slash.frontend-design",
+        turnId: hostTurnIdSchema.parse("skill-turn"),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "unsupported" } });
+    await expect(
+      f.session.commands.execute({
+        commandId: "opencode.slash.clear",
+        turnId: hostTurnIdSchema.parse("clear-turn"),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "unsupported" } });
+
+    // Execute live command through native client.session.command and reconcile user message without codexhost.turnId metadata.
+    f.command.mockImplementationOnce(async () => {
+      f.messages.push(user("cmd-user-1", null), assistant("Review complete"));
+    });
+    const execResult = await f.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-1"),
+      arguments: { text: "  focus security  " },
+    });
+    expect(execResult).toEqual({ ok: true, value: { turnId: "cmd-turn-1" } });
+    expect(f.command).toHaveBeenCalledWith({
+      sessionID: info.id,
+      name: "review",
+      text: "focus security",
+      delivery: "queue",
+    });
+    f.messages.push(idle("succeeded", "idle-cmd-1"));
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.completed()[0]).toMatchObject({
+      event: { turnId: "cmd-turn-1", outcome: { status: "succeeded" } },
+    });
+
+    // Ephemeral command callback that ends execution without appending a new turn still completes cleanly.
+    const ephemeralResult = await f.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-2"),
+    });
+    expect(ephemeralResult).toEqual({ ok: true, value: { turnId: "cmd-turn-2" } });
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(2));
+    expect(f.completed()[1]).toMatchObject({
+      event: { turnId: "cmd-turn-2", ephemeral: true, outcome: { status: "succeeded" } },
+    });
+
+    // Ephemeral command preserves failed outcome error and completes live items with the same failure.
+    const failedResult = await f.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-failed"),
+    });
+    expect(failedResult).toEqual({ ok: true, value: { turnId: "cmd-turn-failed" } });
+    f.emit("session.step.started", { assistantMessageID: "cmd-fail-assistant" });
+    f.emit("session.text.delta", {
+      assistantMessageID: "cmd-fail-assistant",
+      ordinal: 0,
+      delta: "partial failure",
+    });
+    await vi.waitFor(() => expect(JSON.stringify(f.events)).toContain("partial failure"));
+    f.emit("session.execution.failed", { error: { type: "command", message: "command exploded" } });
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(3));
+    expect(f.completed()[2]).toMatchObject({
+      event: {
+        turnId: "cmd-turn-failed",
+        ephemeral: true,
+        outcome: {
+          status: "failed",
+          error: { code: "nativeFailure", message: "command exploded", retryable: true },
+        },
+      },
+    });
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.completed",
+          turnId: "cmd-turn-failed",
+          snapshot: expect.objectContaining({
+            outcome: {
+              status: "failed",
+              error: { code: "nativeFailure", message: "command exploded", retryable: true },
+            },
+          }),
+        }),
+      }),
+    );
+
+    // Ephemeral command preserves interrupted reason on cancellation.
+    const interruptedResult = await f.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-interrupted"),
+    });
+    expect(interruptedResult).toEqual({ ok: true, value: { turnId: "cmd-turn-interrupted" } });
+    f.emit("session.execution.interrupted", { reason: "user" });
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(4));
+    expect(f.completed()[3]).toMatchObject({
+      event: {
+        turnId: "cmd-turn-interrupted",
+        ephemeral: true,
+        outcome: { status: "cancelled", reason: "user" },
+      },
+    });
+
+    // Reject slash command when history contains an earlier native Turn without a durable terminal.
+    const fUnknown = fixture({ ...info, id: "session-unknown" });
+    fUnknown.commandList.mockResolvedValue({
+      location: { directory: info.location.directory },
+      data: [{ name: "review", description: "Review code" }],
+    });
+    fUnknown.messages.push(user("prior-open", "prior-turn"));
+    await fUnknown.start();
+    const unknownListed = await fUnknown.session.commands.list();
+    expect(unknownListed.ok).toBe(true);
+    const commandCallsBefore = fUnknown.command.mock.calls.length;
+    const interruptCallsBefore = fUnknown.interrupt.mock.calls.length;
+    const rejected = await fUnknown.session.commands.execute({
+      commandId: "opencode.slash.review",
+      turnId: hostTurnIdSchema.parse("cmd-turn-unknown"),
+    });
+    expect(rejected).toMatchObject({
+      ok: false,
+      error: { code: "invalidState", retryable: false },
+    });
+    expect(fUnknown.command).toHaveBeenCalledTimes(commandCallsBefore);
+    expect(fUnknown.interrupt).toHaveBeenCalledTimes(interruptCallsBefore);
+
+    // Discovery error degrades smoothly back to static catalog.
+    f.commandList.mockRejectedValueOnce(new Error("rpc failure"));
+    const afterError = await f.session.commands.list();
+    expect(afterError).toEqual({ ok: true, value: adapter.commandCatalog });
+
+    // Discovery timeout degrades smoothly back to static catalog.
+    f.commandList.mockImplementationOnce(() => new Promise(() => undefined));
+    const afterTimeout = await f.session.commands.list();
+    expect(afterTimeout).toEqual({ ok: true, value: adapter.commandCatalog });
+
+    // Cross-workspace isolation: a second session in another workspace gets its own live catalog.
+    const fOther = fixture({ ...info, id: "session-b", location: { directory: "/workspace-b" } });
+    fOther.commandList.mockResolvedValue({
+      location: { directory: "/workspace-b" },
+      data: [{ name: "deploy", description: "Workspace B deploy" }],
+    });
+    await fOther.start();
+    const otherListed = await fOther.session.commands.list();
+    expect(
+      otherListed.ok && otherListed.value.commands.map(({ invocation }) => invocation),
+    ).toEqual(["/compact", "/deploy"]);
+    expect(adapter.commandCatalog.commands.map(({ invocation }) => invocation)).toEqual([
+      "/compact",
+    ]);
+
+    await adapter.close();
   });
 
   it("waits for structured tool arguments and completes the tool before the turn goes idle", async () => {

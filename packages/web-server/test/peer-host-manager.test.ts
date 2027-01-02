@@ -3355,6 +3355,96 @@ it("pairs two Hosts on add, forms a three-Host mesh, and immediately translates 
   ]);
 });
 
+it("restricts extension notifications to a local grant for one verified peer identity", async (t) => {
+  const hub = await pairingNode(t, "Hub", { nodeId: "hub" });
+  const first = await pairingNode(t, "First", { nodeId: "first" });
+  const second = await pairingNode(t, "Second", { nodeId: "second" });
+  const input = { ...first.connection, extensionNotifications: true };
+  const { peer } = await hub.add(input);
+  const { peerId, hostId } = peer;
+  const grant = () => hub.manager.extensionNotificationGrant(hostId);
+  const update = (args: object, auth = pairingAuth, loopback = true, relay = false) =>
+    hub.rpc.dispatch(
+      methods.update,
+      { args: { peerId, ...args } },
+      auth,
+      undefined,
+      relay,
+      undefined,
+      undefined,
+      loopback,
+    );
+  const enable = { extensionNotifications: true };
+  assert.equal(peer.extensionNotifications, undefined);
+  assert.equal(hub.store.load()[0]?.extensionNotifications, undefined);
+  assert.equal(grant(), undefined);
+
+  for (const denied of [
+    await update(enable, { ...pairingAuth, local: false }),
+    await update(enable, { ...pairingAuth, credential: "remote" }),
+    await update(enable, pairingAuth, false),
+    await update(enable, pairingAuth, true, true),
+  ]) {
+    assert.ok(!denied.ok);
+    assert.equal(denied.error.code, "auth/required");
+  }
+  assert.equal(grant(), undefined);
+  const enabled = await update(enable);
+  assert.ok(enabled.ok);
+  assert.equal(
+    remotePeerSummarySchema.parse((enabled.value as { peer: unknown }).peer).extensionNotifications,
+    true,
+  );
+  const editable = await hub.rpc.dispatch(methods.getEditable, { args: { peerId } }, pairingAuth);
+  assert.ok(editable.ok);
+  assert.equal(remotePeerEditableResultSchema.parse(editable.value).extensionNotifications, true);
+  const original = grant();
+  assert.ok(original);
+  assert.equal(hub.manager.extensionNotificationGrant("local"), undefined);
+  assert.ok((await update({ name: "Alias" }, { ...pairingAuth, local: false })).ok);
+  assert.equal(grant(), original);
+  assert.equal(hub.store.load()[0]?.extensionNotifications, true);
+
+  assert.ok((await update({ extensionNotifications: false })).ok);
+  assert.equal(grant(), undefined);
+  assert.equal(hub.store.load()[0]?.extensionNotifications, false);
+  assert.ok((await update(enable)).ok);
+  assert.ok(grant());
+  assert.notEqual(grant(), original);
+  assert.ok((await update({ enabled: false })).ok);
+  assert.equal(grant(), undefined);
+  assert.ok((await update({ enabled: true })).ok);
+  assert.ok(grant());
+  const changedDuringGrant = await update({ ...second.connection, ...enable });
+  assert.ok(!changedDuringGrant.ok);
+  assert.equal(changedDuringGrant.error.code, "remote/identity-mismatch");
+  assert.ok(grant());
+  assert.ok((await update(second.connection)).ok);
+  assert.equal(grant(), undefined);
+  assert.equal(hub.store.load()[0]?.extensionNotifications, false);
+  assert.ok((await update(enable)).ok);
+  assert.ok(grant());
+
+  // The same HTTP endpoint can come back as a new device between edits.
+  t.mock.method(second.manager, "selfNodeId", () => "replacement");
+  assert.ok((await hub.rpc.dispatch(methods.reconnect, { args: { peerId } }, pairingAuth)).ok);
+  await hub.manager.waitForInitialConnection(hostId);
+  assert.equal(grant(), undefined);
+  assert.equal(hub.store.load()[0]?.extensionNotifications, false);
+  assert.equal(hub.store.load()[0]?.nodeId, "replacement");
+  assert.ok((await update(enable)).ok);
+  assert.ok(grant());
+  assert.ok(hub.manager.remove(peerId));
+  assert.equal(grant(), undefined);
+  assert.equal(hub.store.load().length, 0);
+
+  const legacy = await pairingNode(t, "Legacy");
+  const unverified = await hub.add(legacy.connection);
+  const rejected = await update({ peerId: unverified.peer.peerId, ...enable });
+  assert.ok(!rejected.ok);
+  assert.equal(rejected.error.code, "remote/identity-mismatch");
+});
+
 it("rejects duplicate origins and nodeIds on local add and update without changing existing peers", async (t) => {
   const a = await pairingNode(t, "A", { nodeId: "node-a" });
   const b = await pairingNode(t, "B", { nodeId: "node-b" });

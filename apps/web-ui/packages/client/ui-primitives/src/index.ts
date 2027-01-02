@@ -618,3 +618,4 @@ export {
   layoutMotionFor,
   replaceMotionLease,
 } from "./layout-motion-gate.ts";
+export { projectMomentum, rubberBand, rubberBandClamp } from "./gesture-physics.ts";

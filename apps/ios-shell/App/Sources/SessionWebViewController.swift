@@ -76,6 +76,7 @@ final class SessionWebViewController: UIViewController {
     private(set) var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private let voiceRecorder = NativeVoiceRecorder()
+    private let haptics = SessionHaptics()
     private let mobileDownloadsBridge = NativeMobileDownloadsBridge()
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
@@ -185,6 +186,7 @@ final class SessionWebViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIColor.systemBackground
         setupLayout()
+        haptics.prepareOnTouchDown(in: view)
         configureVoiceRecorder()
         startNetworkMonitoring()
         observeAppLifecycle()
@@ -1241,9 +1243,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func handleHeaderChromeAction(_ action: NativeHeaderChromeAction) {
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.prepare()
-        generator.impactOccurred()
+        haptics.impactLight()
         let script = NativeBridgeScript.makeHeaderChromeActionDispatchScript(actionId: action.rawValue)
         webView?.evaluateJavaScript(script, completionHandler: nil)
     }
@@ -1678,7 +1678,7 @@ extension SessionWebViewController: WKScriptMessageHandler {
         case "authUnauthorized":
             handleUnauthorizedResponse()
         case "haptics":
-            handleHapticsMessage(body)
+            haptics.play(body)
         case "updateSelectionMenu":
             (webView as? SelectionMenuWebView)?.selectionMenuItems = NativeSelectionMenuParser.parse(body)
         case "updateHeaderChrome":
@@ -1825,39 +1825,6 @@ extension SessionWebViewController: WKScriptMessageHandler {
                 hostId: effectiveHostId,
                 hostName: currentHostName
             )
-        default:
-            break
-        }
-    }
-
-    private func handleHapticsMessage(_ body: [String: Any]) {
-        guard let kind = body["kind"] as? String else { return }
-        switch kind {
-        case "impact":
-            let style: UIImpactFeedbackGenerator.FeedbackStyle
-            switch body["style"] as? String {
-            case "medium": style = .medium
-            case "heavy": style = .heavy
-            default: style = .light
-            }
-            let generator = UIImpactFeedbackGenerator(style: style)
-            generator.prepare()
-            generator.impactOccurred()
-        case "selection":
-            let generator = UISelectionFeedbackGenerator()
-            generator.prepare()
-            generator.selectionChanged()
-        case "notification":
-            let type: UINotificationFeedbackGenerator.FeedbackType
-            switch body["type"] as? String {
-            case "success": type = .success
-            case "warning": type = .warning
-            case "error": type = .error
-            default: return
-            }
-            let generator = UINotificationFeedbackGenerator()
-            generator.prepare()
-            generator.notificationOccurred(type)
         default:
             break
         }

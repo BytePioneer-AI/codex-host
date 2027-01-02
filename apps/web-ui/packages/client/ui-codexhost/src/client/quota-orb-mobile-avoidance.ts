@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useState } from "react";
 import type { QuotaOrbEdge } from "./ops-preferences-store.ts";
 
-export type MobileOrbYieldReason = "non-chat" | "keyboard" | "scrolling";
+export type MobileOrbYieldReason = "non-chat" | "keyboard";
 
 export interface MobileOrbAvoidanceState {
   /** Whether the mobile orb should stay tucked as a slim edge tab until tapped or pulled inward. */
@@ -11,11 +11,11 @@ export interface MobileOrbAvoidanceState {
 }
 
 const GROUP_CHAT_PANEL_ID = "codexhost.group-chat";
-const SCROLL_IDLE_MS = 450;
-const KEYBOARD_VIEWPORT_SHRINK_PX = 120;
 const INWARD_REVEAL_MIN_PX = 14;
 const INWARD_REVEAL_MAX_PX = 72;
 const INWARD_REVEAL_AXIS_RATIO = 1.25;
+/** Phone/touch-only query: excludes fine-pointer desktops and hover-capable touch laptops. */
+const TOUCH_ONLY_MEDIA_QUERY = "(hover: none) and (pointer: coarse)";
 
 /** Regular conversation (`null`) and Group Chat keep the floating quota orb available on mobile. */
 export function isChatPanelId(activePanelId: string | null): boolean {
@@ -72,7 +72,6 @@ export function computeMobileOrbAvoidanceState(params: {
   readonly edge: QuotaOrbEdge | null;
   readonly dockMode: "dragging" | "compact" | "expanded" | "tucked" | "floating";
   readonly nonChatPage: boolean;
-  readonly scrolling: boolean;
   readonly keyboardOpen: boolean;
   readonly popoverOpen: boolean;
   readonly dragging: boolean;
@@ -89,9 +88,6 @@ export function computeMobileOrbAvoidanceState(params: {
   }
   if (params.keyboardOpen) {
     return { mobileRecessed, yieldReason: "keyboard" };
-  }
-  if (params.scrolling) {
-    return { mobileRecessed, yieldReason: "scrolling" };
   }
   return { mobileRecessed, yieldReason: null };
 }
@@ -119,95 +115,68 @@ function isEditableElement(node: Element | null): boolean {
   return false;
 }
 
-function readCoarsePointer(): boolean {
+function readTouchOnlyDevice(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(pointer: coarse)").matches;
+  return window.matchMedia(TOUCH_ONLY_MEDIA_QUERY).matches;
 }
 
 /**
- * Observes coarse-pointer capability, active scrolling bursts, and mobile virtual-keyboard
- * state without per-frame React state updates or forced layout reads.
+ * Observes touch-only device capability and active text-input focus on mobile.
+ *
+ * Uses a single condition (`isEditableElement(document.activeElement)`) gated on
+ * `(hover: none) and (pointer: coarse)` + narrow mobile viewport:
+ * - On iOS `WKWebView` (`ios-shell` pins WebView bottom to `keyboardLayoutGuide`, and #3769
+ *   resizes the WebView with the keyboard), `window.innerHeight` shrinks alongside
+ *   `visualViewport.height`, so `innerHeight - visualViewport.height` stays 0 and cannot detect
+ *   the keyboard.
+ * - Requiring `(hover: none) and (pointer: coarse)` excludes desktop touch laptops where an
+ *   external keyboard + hover pointer are active, and avoids subscribing to per-frame
+ *   `visualViewport` resize events while the keyboard animates.
  */
-export function useMobileOrbEnvironment(
-  enabled: boolean,
-  popoverRef: RefObject<HTMLElement | null>,
-): {
-  readonly coarsePointer: boolean;
-  readonly scrolling: boolean;
+export function useMobileOrbEnvironment(enabled: boolean): {
+  readonly touchOnly: boolean;
   readonly keyboardOpen: boolean;
 } {
-  const [coarsePointer, setCoarsePointer] = useState(readCoarsePointer);
-  const [scrolling, setScrolling] = useState(false);
+  const [touchOnly, setTouchOnly] = useState(readTouchOnlyDevice);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const scrollingRef = useRef(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia("(pointer: coarse)");
-    const sync = (): void => setCoarsePointer(mql.matches);
+    const mql = window.matchMedia(TOUCH_ONLY_MEDIA_QUERY);
+    const sync = (): void => setTouchOnly(mql.matches);
     sync();
     mql.addEventListener("change", sync);
     return () => mql.removeEventListener("change", sync);
   }, []);
 
-  const active = enabled && coarsePointer;
+  const active = enabled && touchOnly;
 
   useEffect(() => {
     if (!active) {
-      scrollingRef.current = false;
-      setScrolling(false);
       setKeyboardOpen(false);
       return;
     }
 
-    let idleTimer: number | null = null;
-    const clearIdle = (): void => {
-      if (idleTimer !== null) {
-        window.clearTimeout(idleTimer);
-        idleTimer = null;
-      }
+    const handleFocusIn = (event: FocusEvent): void => {
+      const target = event.target instanceof Element ? event.target : document.activeElement;
+      setKeyboardOpen(isEditableElement(target));
     };
 
-    const onScroll = (event: Event): void => {
-      const target = event.target;
-      if (target instanceof Node && popoverRef.current?.contains(target)) return;
-      if (!scrollingRef.current) {
-        scrollingRef.current = true;
-        setScrolling(true);
-      }
-      clearIdle();
-      idleTimer = window.setTimeout(() => {
-        idleTimer = null;
-        scrollingRef.current = false;
-        setScrolling(false);
-      }, SCROLL_IDLE_MS);
+    const handleFocusOut = (event: FocusEvent): void => {
+      // During focusout, document.activeElement is still the outgoing element; inspect relatedTarget.
+      const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+      setKeyboardOpen(isEditableElement(next));
     };
 
-    const syncKeyboard = (): void => {
-      const focusedEditable = isEditableElement(document.activeElement);
-      const vv = window.visualViewport;
-      const viewportShrunk =
-        vv !== null &&
-        vv !== undefined &&
-        window.innerHeight - vv.height > KEYBOARD_VIEWPORT_SHRINK_PX;
-      setKeyboardOpen(focusedEditable || viewportShrunk);
-    };
-
-    syncKeyboard();
-    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    document.addEventListener("focusin", syncKeyboard);
-    document.addEventListener("focusout", syncKeyboard);
-    window.visualViewport?.addEventListener("resize", syncKeyboard);
+    setKeyboardOpen(isEditableElement(document.activeElement));
+    document.addEventListener("focusin", handleFocusIn);
+    document.addEventListener("focusout", handleFocusOut);
 
     return () => {
-      clearIdle();
-      scrollingRef.current = false;
-      window.removeEventListener("scroll", onScroll, true);
-      document.removeEventListener("focusin", syncKeyboard);
-      document.removeEventListener("focusout", syncKeyboard);
-      window.visualViewport?.removeEventListener("resize", syncKeyboard);
+      document.removeEventListener("focusin", handleFocusIn);
+      document.removeEventListener("focusout", handleFocusOut);
     };
-  }, [active, popoverRef]);
+  }, [active]);
 
-  return { coarsePointer, scrolling, keyboardOpen };
+  return { touchOnly, keyboardOpen };
 }

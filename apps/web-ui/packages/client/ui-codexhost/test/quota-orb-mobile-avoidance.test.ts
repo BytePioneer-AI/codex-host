@@ -22,7 +22,6 @@ describe("quota-orb-mobile-avoidance", () => {
         edge: "right",
         dockMode: "tucked",
         nonChatPage: true,
-        scrolling: true,
         keyboardOpen: true,
         popoverOpen: false,
         dragging: false,
@@ -30,14 +29,13 @@ describe("quota-orb-mobile-avoidance", () => {
     ).toEqual({ mobileRecessed: false, yieldReason: null });
   });
 
-  it("recesses edge-docked tucked orbs on mobile and yields for non-chat, keyboard, and scroll", () => {
+  it("recesses edge-docked tucked orbs on mobile and yields for non-chat and keyboard", () => {
     expect(
       computeMobileOrbAvoidanceState({
         mobileTouch: true,
         edge: "right",
         dockMode: "tucked",
         nonChatPage: false,
-        scrolling: false,
         keyboardOpen: false,
         popoverOpen: false,
         dragging: false,
@@ -50,7 +48,6 @@ describe("quota-orb-mobile-avoidance", () => {
         edge: "right",
         dockMode: "tucked",
         nonChatPage: true,
-        scrolling: false,
         keyboardOpen: false,
         popoverOpen: false,
         dragging: false,
@@ -63,25 +60,11 @@ describe("quota-orb-mobile-avoidance", () => {
         edge: "left",
         dockMode: "tucked",
         nonChatPage: false,
-        scrolling: false,
         keyboardOpen: true,
         popoverOpen: false,
         dragging: false,
       }),
     ).toEqual({ mobileRecessed: true, yieldReason: "keyboard" });
-
-    expect(
-      computeMobileOrbAvoidanceState({
-        mobileTouch: true,
-        edge: "right",
-        dockMode: "tucked",
-        nonChatPage: false,
-        scrolling: true,
-        keyboardOpen: false,
-        popoverOpen: false,
-        dragging: false,
-      }),
-    ).toEqual({ mobileRecessed: true, yieldReason: "scrolling" });
 
     // Active popover or drag never yields out from under the user's finger.
     expect(
@@ -90,7 +73,6 @@ describe("quota-orb-mobile-avoidance", () => {
         edge: "right",
         dockMode: "compact",
         nonChatPage: true,
-        scrolling: true,
         keyboardOpen: true,
         popoverOpen: true,
         dragging: false,

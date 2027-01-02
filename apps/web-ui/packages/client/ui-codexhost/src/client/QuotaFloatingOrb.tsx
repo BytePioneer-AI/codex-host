@@ -462,16 +462,8 @@ export function QuotaFloatingOrb({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const suppressNextClickRef = useRef(false);
-  const mobileEnv = useMobileOrbEnvironment(
-    isMobile && connected && !prefs.quotaOrbHidden,
-    popoverRef,
-  );
-  const mobileTouch = isMobile && mobileEnv.coarsePointer;
-  useEffect(() => {
-    if (mobileTouch && mobileEnv.scrolling && revealed && !popoverOpen) {
-      setRevealed(false);
-    }
-  }, [mobileTouch, mobileEnv.scrolling, revealed, popoverOpen]);
+  const mobileEnv = useMobileOrbEnvironment(isMobile && connected && !prefs.quotaOrbHidden);
+  const mobileTouch = isMobile && mobileEnv.touchOnly;
   /** A read put off until the running one settles or the page can show it again. */
   const deferredReadRef = useRef<{ readonly allowCredentialRefresh: boolean } | null>(null);
   const subscribeHarnessAccountsChangedRef = useRef(subscribeHarnessAccountsChanged);
@@ -915,7 +907,6 @@ export function QuotaFloatingOrb({
     edge: anchor.edge,
     dockMode,
     nonChatPage: !isChatPanelId(activePanelId),
-    scrolling: mobileEnv.scrolling,
     keyboardOpen: mobileEnv.keyboardOpen,
     popoverOpen,
     dragging,

@@ -15,7 +15,6 @@
 
 const CONTROL_SELECTOR =
   'button, a[href], [role="button"], [role="treeitem"], [role="menuitem"], [role="option"], [role="tab"]';
-/** Only the phone drawer changes under a finger without the reader's own action. */
 const DRAWER_SELECTOR = "[data-phone-sidebar-content]";
 const MOVE_TOLERANCE_PX = 10;
 /** A touch this soon after a scroll only stops the list; WebKit sends no click for it. */
@@ -50,7 +49,7 @@ function lostUnderFinger({ control, x, y }: Tap): boolean {
   return x < rect.left || x > rect.right || y < rect.top || y > rect.bottom;
 }
 
-/** Listen for dropped taps for the lifetime of the page. */
+/** Restore dropped taps on phone drawer controls for the lifetime of the page. */
 export function restoreIosDroppedTaps(): void {
   if (typeof document === "undefined" || !isAppleTouchDevice()) return;
   let tap: Tap | null = null;
@@ -64,7 +63,7 @@ export function restoreIosDroppedTaps(): void {
   };
   const click = ({ control, x, y }: Tap): void => {
     forget();
-    if (!control.isConnected) return;
+    if (!control.isConnected || control.matches(':disabled, [aria-disabled="true"]')) return;
     control.dispatchEvent(
       new MouseEvent("click", {
         bubbles: true,
@@ -88,7 +87,7 @@ export function restoreIosDroppedTaps(): void {
         event.target instanceof Element
           ? event.target.closest<HTMLElement>(CONTROL_SELECTOR)
           : null;
-      if (touch === undefined || control === null) return;
+      if (touch === undefined || control?.closest(DRAWER_SELECTOR) == null) return;
       const stopsScroll =
         performance.now() - lastScroll.at < SCROLL_STOP_MS &&
         lastScroll.target instanceof Node &&

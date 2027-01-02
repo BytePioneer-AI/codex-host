@@ -36,6 +36,7 @@ export interface ArtifactLibraryCardProps {
   readonly isTrash: boolean;
   readonly isBusy: boolean;
   readonly isUpdated?: boolean | undefined;
+  readonly lightweightWebPreview?: boolean | undefined;
   readonly multiSelectMode?: boolean | undefined;
   readonly selected?: boolean | undefined;
   readonly onToggleSelect?: ((item: ArtifactSummary) => void) | undefined;
@@ -54,6 +55,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   isTrash,
   isBusy,
   isUpdated = false,
+  lightweightWebPreview,
   multiSelectMode = false,
   selected = false,
   onToggleSelect,
@@ -157,6 +159,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             title={item.title}
             excerpt={item.excerpt}
             totalBytes={item.totalBytes}
+            lightweightWebPreview={lightweightWebPreview}
             t={t}
           />
         </div>

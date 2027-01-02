@@ -540,6 +540,22 @@
   padding: 8px 2px 0;
 }
 
+@media (pointer: coarse), (max-width: 639px) {
+  .formatVersionPill,
+  .selectCorner {
+    background: var(--dsw-alias-bg-base);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  :global(body[data-ds-dark-theme]) .formatVersionPill,
+  :global(body[data-ds-dark-theme]) .selectCorner {
+    background: var(--dsw-alias-bg-layer-2);
+    box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent);
+  }
+}
+
 @media (pointer: coarse) {
   .moreWrap {
     opacity: 1;
@@ -553,6 +569,10 @@
   .selectCorner {
     width: 32px;
     height: 32px;
+  }
+
+  .updatedDot {
+    animation: none;
   }
 
   .renameInput {

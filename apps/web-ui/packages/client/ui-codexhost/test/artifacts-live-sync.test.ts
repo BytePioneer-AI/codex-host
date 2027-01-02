@@ -320,6 +320,57 @@ describe("ArtifactsStore.handleChangedEvent dedupe window", () => {
     store.notifyMutation();
     expect(store.getSnapshot().reconnectRevision).toBe(2);
   });
+
+  it("refreshes only actively open artifacts on handleReconnect instead of storming cold cached summaries", async () => {
+    const store = new ArtifactsStore();
+    const summaryB: ArtifactSummary = {
+      ...SAMPLE_SUMMARY,
+      id: ARTIFACT_B,
+      title: "Cold Summary B",
+    };
+    const summaryC: ArtifactSummary = {
+      ...SAMPLE_SUMMARY,
+      id: "art_01JXYZ1234567890ABCDEFGHJC",
+      title: "Cold Summary C",
+    };
+    store.recordSummaries([SAMPLE_SUMMARY, summaryB, summaryC]);
+
+    const requestedIds: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { payload: { args: { artifactId: string } } };
+      requestedIds.push(body.payload.args.artifactId);
+      return okRpcResponse({
+        artifact: { ...SAMPLE_SUMMARY, id: body.payload.args.artifactId, headVersion: 3 },
+        version: {
+          version: 3,
+          authorKind: "agent",
+          authorId: null,
+          note: null,
+          restoredFromVersion: null,
+          fileCount: 1,
+          totalBytes: 512,
+          createdAt: "2026-12-28T02:00:00.000Z",
+        },
+        files: [],
+      });
+    });
+
+    // With no active/open artifact, handleReconnect bumps revisions without issuing any getArtifact RPCs.
+    store.handleReconnect();
+    expect(store.getSnapshot().revision).toBe(1);
+    expect(store.getSnapshot().reconnectRevision).toBe(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // With ARTIFACT_A open in library and ARTIFACT_B open in sidebar, only those two refresh; cold C is skipped.
+    store.selectLibraryArtifact(ARTIFACT_A);
+    store.openArtifact({ artifactId: ARTIFACT_B });
+    store.handleReconnect();
+
+    expect(store.getSnapshot().revision).toBe(2);
+    expect(store.getSnapshot().reconnectRevision).toBe(2);
+    await vi.waitFor(() => expect(requestedIds).toHaveLength(2));
+    expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B]));
+  });
 });
 
 describe("Latest version following vs explicit historical selection", () => {

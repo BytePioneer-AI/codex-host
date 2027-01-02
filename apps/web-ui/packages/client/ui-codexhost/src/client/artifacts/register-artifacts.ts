@@ -77,6 +77,7 @@ const NARROW_VIEWPORT_MAX_PX = 460;
 const AUTO_OPEN_MIN_DESKTOP_PX = 1024;
 const ORIGIN_BINDING_POLL_MS = 80;
 const ORIGIN_BINDING_TIMEOUT_MS = 2500;
+const RECONNECT_DEDUPE_WINDOW_MS = 120;
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth < NARROW_VIEWPORT_MAX_PX;
@@ -629,6 +630,14 @@ export function registerArtifacts(ctx: ClientContext): void {
     );
   });
 
+  let lastReconnectAt = Number.NEGATIVE_INFINITY;
+  const handleLiveReconnect = (): void => {
+    const now = Date.now();
+    if (now - lastReconnectAt < RECONNECT_DEDUPE_WINDOW_MS) return;
+    lastReconnectAt = now;
+    artifactsStore.handleReconnect();
+  };
+
   ctx.effect(
     () =>
       subscribeHostExtensionEvents({
@@ -636,9 +645,7 @@ export function registerArtifacts(ctx: ClientContext): void {
         onArtifactsChanged: (payload) => {
           handleLiveArtifactsChanged(payload);
         },
-        onReconnect: () => {
-          artifactsStore.handleReconnect();
-        },
+        onReconnect: handleLiveReconnect,
       }),
     "ui-codexhost: artifacts client channel events",
   );
@@ -654,10 +661,7 @@ export function registerArtifacts(ctx: ClientContext): void {
   }
 
   ctx.effect(
-    () =>
-      ctx.on("connection/reset", () => {
-        artifactsStore.handleReconnect();
-      }),
+    () => ctx.on("connection/reset", handleLiveReconnect),
     "ui-codexhost: refresh artifacts on reconnect",
   );
 }

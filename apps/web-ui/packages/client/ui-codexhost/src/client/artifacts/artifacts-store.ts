@@ -133,6 +133,7 @@ function changedEventDedupeKey(payload: ArtifactsChangedEventPayload): string {
 export class ArtifactsStore {
   private snapshot: ArtifactsStoreSnapshot = INITIAL_SNAPSHOT;
   private listeners = new Set<() => void>();
+  private resetListeners = new Set<() => void>();
   private presenter: ArtifactOpenPresenter | undefined;
   private openLibraryHandler: ((artifactId?: string) => void) | undefined;
   private openSettingsHandler: ((sectionId: string) => void) | undefined;
@@ -157,6 +158,13 @@ export class ArtifactsStore {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  };
+
+  readonly onReset = (listener: () => void): (() => void) => {
+    this.resetListeners.add(listener);
+    return () => {
+      this.resetListeners.delete(listener);
     };
   };
 
@@ -542,12 +550,18 @@ export class ArtifactsStore {
       revision: this.snapshot.revision + 1,
       reconnectRevision: this.snapshot.reconnectRevision + 1,
     });
-    for (const [key, entry] of Object.entries(this.snapshot.summaries)) {
-      if (entry.status !== "ready" && entry.status !== "error") continue;
-      const sepIndex = key.indexOf(":");
-      const hostId = sepIndex === -1 ? undefined : key.slice(0, sepIndex);
-      const artifactId = sepIndex === -1 ? key : key.slice(sepIndex + 1);
+    const refreshedKeys = new Set<string>();
+    const refreshTarget = (artifactId: string, hostId?: string): void => {
+      const key = cacheKeyOf(artifactId, hostId);
+      if (refreshedKeys.has(key)) return;
+      refreshedKeys.add(key);
       this.ensureSummary(artifactId, hostId, true);
+    };
+    if (this.snapshot.active !== null) {
+      refreshTarget(this.snapshot.active.artifactId, this.snapshot.active.hostId);
+    }
+    if (this.snapshot.librarySelectedId !== null) {
+      refreshTarget(this.snapshot.librarySelectedId);
     }
   }
 
@@ -558,6 +572,13 @@ export class ArtifactsStore {
     }
     this.recentChangedEvents.clear();
     this.nextRequestSeq = 1;
+    for (const listener of [...this.resetListeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate reset subscriber errors.
+      }
+    }
     this.emit(INITIAL_SNAPSHOT);
   }
 }

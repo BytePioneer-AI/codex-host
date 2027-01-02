@@ -1,7 +1,8 @@
 /** Cached, concurrency-limited real content loader for Artifacts gallery card thumbnails. */
 import type { ArtifactKind } from "@codexhost/shared-contracts/artifacts";
 import { renderMermaid, type MermaidImage } from "@deepseek-ai/dsh-client-ui-primitives";
-import { readArtifactFile } from "../artifacts-api.ts";
+import { normalizeHostId, readArtifactFile } from "../artifacts-api.ts";
+import { artifactsStore } from "../artifacts-store.ts";
 import {
   classifyDocumentEntry,
   readArtifactFileBytes,
@@ -71,34 +72,289 @@ export type ArtifactThumbnailPayload =
 const MAX_CACHE_ENTRIES = 48;
 const MAX_CONCURRENT_LOADS = 3;
 const DOCUMENT_THUMBNAIL_MAX_CHARS = 2800;
+export const DOCUMENT_THUMBNAIL_MAX_BYTES = 16 * 1024;
 const IMAGE_THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024;
+const IMAGE_THUMBNAIL_MAX_EDGE_PX = 640;
+const MAX_IMAGE_BYTES_CACHE_ENTRIES = 8;
+const MAX_IMAGE_BYTES_CACHE_TOTAL_BYTES = 12 * 1024 * 1024;
 const DATA_TABLE_PREVIEW_COLS = 5;
 const DATA_TABLE_PREVIEW_ROWS = 6;
 const DATA_TREE_PREVIEW_ENTRIES = 6;
 
+export interface CachedArtifactImageBytes {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly mediaType: string;
+  readonly byteLength: number;
+}
+
+interface InFlightThumbnailEntry {
+  readonly controller: AbortController;
+  readonly promise: Promise<ArtifactThumbnailPayload | null>;
+  subscribers: number;
+}
+
+interface SlotWaiter {
+  readonly wake: () => void;
+  readonly reject: () => void;
+}
+
 const cache = new Map<string, ArtifactThumbnailPayload>();
-const inFlight = new Map<string, Promise<ArtifactThumbnailPayload | null>>();
+const inFlight = new Map<string, InFlightThumbnailEntry>();
+const imageBytesCache = new Map<string, CachedArtifactImageBytes>();
+let imageBytesCacheTotalBytes = 0;
 
 let activeLoads = 0;
-const waitQueue: Array<() => void> = [];
+const waitQueue: SlotWaiter[] = [];
 
-function acquireSlot(): Promise<void> {
+function createAbortError(): Error {
+  const err = new Error("Aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function acquireSlot(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(createAbortError());
   if (activeLoads < MAX_CONCURRENT_LOADS) {
     activeLoads += 1;
     return Promise.resolve();
   }
-  return new Promise<void>((resolve) => {
-    waitQueue.push(() => {
-      activeLoads += 1;
-      resolve();
-    });
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      const idx = waitQueue.indexOf(waiter);
+      if (idx !== -1) waitQueue.splice(idx, 1);
+      reject(createAbortError());
+    };
+    const waiter: SlotWaiter = {
+      wake: () => {
+        signal.removeEventListener("abort", onAbort);
+        activeLoads += 1;
+        resolve();
+      },
+      reject: () => {
+        signal.removeEventListener("abort", onAbort);
+        reject(createAbortError());
+      },
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    waitQueue.push(waiter);
   });
 }
 
 function releaseSlot(): void {
   activeLoads = Math.max(0, activeLoads - 1);
   const next = waitQueue.shift();
-  if (next !== undefined) next();
+  if (next !== undefined) next.wake();
+}
+
+function imageBytesCacheKey(params: {
+  readonly artifactId: string;
+  readonly version: number;
+  readonly path: string;
+  readonly hostId?: string | undefined;
+}): string {
+  const host = normalizeHostId(params.hostId);
+  const base = `${params.artifactId}:v${String(params.version)}:${params.path}`;
+  return host !== undefined ? `${host}:${base}` : base;
+}
+
+export function getCachedArtifactImageBytes(params: {
+  readonly artifactId: string;
+  readonly version: number;
+  readonly path: string;
+  readonly hostId?: string | undefined;
+}): CachedArtifactImageBytes | null {
+  const key = imageBytesCacheKey(params);
+  const hit = imageBytesCache.get(key) ?? null;
+  if (hit !== null) {
+    imageBytesCache.delete(key);
+    imageBytesCache.set(key, hit);
+  }
+  return hit;
+}
+
+export function setCachedArtifactImageBytes(params: {
+  readonly artifactId: string;
+  readonly version: number;
+  readonly path: string;
+  readonly hostId?: string | undefined;
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly mediaType: string;
+  readonly truncated?: boolean | undefined;
+}): void {
+  if (params.truncated === true) return;
+  const byteLength = params.bytes.byteLength;
+  if (byteLength === 0 || byteLength > MAX_IMAGE_BYTES_CACHE_TOTAL_BYTES) return;
+
+  const key = imageBytesCacheKey(params);
+  const prev = imageBytesCache.get(key);
+  if (prev !== undefined) {
+    imageBytesCacheTotalBytes = Math.max(0, imageBytesCacheTotalBytes - prev.byteLength);
+    imageBytesCache.delete(key);
+  }
+
+  imageBytesCache.set(key, {
+    bytes: params.bytes,
+    mediaType: params.mediaType,
+    byteLength,
+  });
+  imageBytesCacheTotalBytes += byteLength;
+
+  while (
+    imageBytesCache.size > MAX_IMAGE_BYTES_CACHE_ENTRIES ||
+    imageBytesCacheTotalBytes > MAX_IMAGE_BYTES_CACHE_TOTAL_BYTES
+  ) {
+    const oldestKey = imageBytesCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = imageBytesCache.get(oldestKey);
+    imageBytesCache.delete(oldestKey);
+    if (oldest !== undefined) {
+      imageBytesCacheTotalBytes = Math.max(0, imageBytesCacheTotalBytes - oldest.byteLength);
+    }
+  }
+}
+
+function encodeCanvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality?: number,
+): Promise<Blob | null> {
+  return new Promise<Blob | null>((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function loadHtmlImageFromBlob(blob: Blob, signal: AbortSignal): Promise<HTMLImageElement | null> {
+  if (
+    typeof Image !== "function" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return Promise.resolve(null);
+  }
+  const tempUrl = URL.createObjectURL(blob);
+  return new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (value: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      URL.revokeObjectURL(tempUrl);
+      resolve(value);
+    };
+    const onAbort = () => finish(null);
+    if (signal.aborted) {
+      finish(null);
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
+    img.src = tempUrl;
+  });
+}
+
+async function downsampleImageBytesForThumbnail(
+  bytes: Uint8Array<ArrayBuffer>,
+  mediaType: string,
+  signal: AbortSignal,
+): Promise<{ readonly blob: Blob; readonly mediaType: string }> {
+  const originalBlob = new Blob([bytes], { type: mediaType });
+  if (typeof document === "undefined" || mediaType === "image/svg+xml") {
+    return { blob: originalBlob, mediaType };
+  }
+
+  const canvas = document.createElement("canvas");
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+  } catch {
+    ctx = null;
+  }
+  if (ctx === null || typeof canvas.toBlob !== "function") {
+    return { blob: originalBlob, mediaType };
+  }
+
+  const isGif = mediaType === "image/gif";
+  let bitmap: ImageBitmap | null = null;
+  let source: CanvasImageSource | null = null;
+  let srcWidth = 0;
+  let srcHeight = 0;
+
+  try {
+    if (typeof createImageBitmap === "function") {
+      try {
+        bitmap = await createImageBitmap(originalBlob);
+        source = bitmap;
+        srcWidth = bitmap.width;
+        srcHeight = bitmap.height;
+      } catch {
+        bitmap = null;
+      }
+    }
+
+    if (signal.aborted) return { blob: originalBlob, mediaType };
+
+    if (source === null) {
+      const img = await loadHtmlImageFromBlob(originalBlob, signal);
+      if (img !== null) {
+        source = img;
+        srcWidth = img.naturalWidth || img.width;
+        srcHeight = img.naturalHeight || img.height;
+      }
+    }
+
+    if (signal.aborted || source === null || srcWidth <= 0 || srcHeight <= 0) {
+      return { blob: originalBlob, mediaType };
+    }
+
+    const maxEdge = Math.max(srcWidth, srcHeight);
+    if (!isGif && maxEdge <= IMAGE_THUMBNAIL_MAX_EDGE_PX) {
+      return { blob: originalBlob, mediaType };
+    }
+
+    const scale = Math.min(1, IMAGE_THUMBNAIL_MAX_EDGE_PX / maxEdge);
+    const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+    const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+
+    const candidates: ReadonlyArray<readonly [string, number | undefined]> =
+      mediaType === "image/jpeg"
+        ? [
+            ["image/webp", 0.82],
+            ["image/jpeg", 0.82],
+          ]
+        : [
+            ["image/webp", 0.82],
+            ["image/png", undefined],
+            ["image/jpeg", 0.82],
+          ];
+
+    for (const [candidateType, quality] of candidates) {
+      if (signal.aborted) return { blob: originalBlob, mediaType };
+      const encoded = await encodeCanvasToBlob(canvas, candidateType, quality);
+      if (encoded !== null && encoded.size > 0) {
+        return {
+          blob: encoded,
+          mediaType: encoded.type || candidateType,
+        };
+      }
+    }
+
+    return { blob: originalBlob, mediaType };
+  } catch {
+    return { blob: originalBlob, mediaType };
+  } finally {
+    bitmap?.close();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 function revokePayloadResources(payload: ArtifactThumbnailPayload | undefined): void {
@@ -235,7 +491,16 @@ export function clearArtifactThumbnailCache(): void {
     revokePayloadResources(payload);
   }
   cache.clear();
+  for (const entry of inFlight.values()) {
+    entry.controller.abort();
+  }
   inFlight.clear();
+  imageBytesCache.clear();
+  imageBytesCacheTotalBytes = 0;
+  while (waitQueue.length > 0) {
+    const waiter = waitQueue.shift();
+    waiter?.reject();
+  }
 }
 
 export function getCachedArtifactThumbnail(options: {
@@ -255,13 +520,16 @@ export function getCachedArtifactThumbnail(options: {
   return hit;
 }
 
-async function fetchAndRenderThumbnail(options: {
-  readonly artifactId: string;
-  readonly version: number;
-  readonly kind: ArtifactKind;
-  readonly entryPath: string;
-  readonly dark: boolean;
-}): Promise<ArtifactThumbnailPayload | null> {
+async function fetchAndRenderThumbnail(
+  options: {
+    readonly artifactId: string;
+    readonly version: number;
+    readonly kind: ArtifactKind;
+    readonly entryPath: string;
+    readonly dark: boolean;
+  },
+  signal: AbortSignal,
+): Promise<ArtifactThumbnailPayload | null> {
   // Binary Office/PDF documents and Excel workbooks render dedicated formatted cards without fetching raw binary blobs.
   if (options.kind === "document") {
     const docFormat = classifyDocumentEntry(options.entryPath);
@@ -285,10 +553,15 @@ async function fetchAndRenderThumbnail(options: {
     }
   }
 
-  await acquireSlot();
-  const controller = new AbortController();
-  const { signal } = controller;
   try {
+    await acquireSlot(signal);
+  } catch {
+    return null;
+  }
+
+  try {
+    if (signal.aborted) return null;
+
     if (options.kind === "image") {
       if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
         return null;
@@ -299,13 +572,25 @@ async function fetchAndRenderThumbnail(options: {
         signal,
         maxBytes: IMAGE_THUMBNAIL_MAX_BYTES,
       });
-      if (res.bytes.byteLength === 0) return null;
+      if (signal.aborted || res.bytes.byteLength === 0) return null;
       const mediaType = inferImageMediaType(options.entryPath, res.mediaType);
-      const objectUrl = URL.createObjectURL(new Blob([res.bytes], { type: mediaType }));
+      const isComplete = res.bytes.byteLength >= res.byteLength;
+      if (isComplete) {
+        setCachedArtifactImageBytes({
+          artifactId: options.artifactId,
+          version: options.version,
+          path: options.entryPath,
+          bytes: res.bytes,
+          mediaType,
+        });
+      }
+      const thumbnail = await downsampleImageBytesForThumbnail(res.bytes, mediaType, signal);
+      if (signal.aborted) return null;
+      const objectUrl = URL.createObjectURL(thumbnail.blob);
       return {
         kind: "image",
         objectUrl,
-        mediaType,
+        mediaType: thumbnail.mediaType,
         byteLength: res.byteLength,
       };
     }
@@ -313,8 +598,10 @@ async function fetchAndRenderThumbnail(options: {
     const entryFile = await readArtifactFile(options.artifactId, {
       version: options.version,
       path: options.entryPath,
+      ...(options.kind === "document" ? { limit: DOCUMENT_THUMBNAIL_MAX_BYTES } : {}),
       signal,
     });
+    if (signal.aborted) return null;
 
     if (options.kind === "document") {
       const markdown = truncateMarkdownForThumbnail(entryFile.content);
@@ -410,23 +697,75 @@ export function loadArtifactThumbnail(options: {
   readonly kind: ArtifactKind;
   readonly entryPath: string;
   readonly dark: boolean;
+  readonly signal?: AbortSignal | undefined;
 }): Promise<ArtifactThumbnailPayload | null> {
+  if (options.signal?.aborted) return Promise.resolve(null);
+
   const key = cacheKey(options);
-  const cached = cache.get(key);
-  if (cached !== undefined) return Promise.resolve(cached);
+  const cached = getCachedArtifactThumbnail(options);
+  if (cached !== null) return Promise.resolve(cached);
 
-  const pending = inFlight.get(key);
-  if (pending !== undefined) return pending;
+  let entry = inFlight.get(key);
+  if (entry === undefined) {
+    const controller = new AbortController();
+    let nextEntry: InFlightThumbnailEntry;
+    const task = fetchAndRenderThumbnail(options, controller.signal)
+      .then((payload) => {
+        if (payload === null) return null;
+        if (controller.signal.aborted) {
+          revokePayloadResources(payload);
+          return null;
+        }
+        setCache(key, payload);
+        return payload;
+      })
+      .finally(() => {
+        if (inFlight.get(key) === nextEntry) inFlight.delete(key);
+      });
+    nextEntry = {
+      controller,
+      promise: task,
+      subscribers: 0,
+    };
+    entry = nextEntry;
+    inFlight.set(key, entry);
+  }
 
-  const task = fetchAndRenderThumbnail(options)
-    .then((payload) => {
-      if (payload !== null) setCache(key, payload);
-      return payload;
-    })
-    .finally(() => {
-      if (inFlight.get(key) === task) inFlight.delete(key);
-    });
+  const activeEntry = entry;
+  activeEntry.subscribers += 1;
+  const externalSignal = options.signal;
+  if (externalSignal === undefined) {
+    return activeEntry.promise;
+  }
 
-  inFlight.set(key, task);
-  return task;
+  return new Promise<ArtifactThumbnailPayload | null>((resolve) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      activeEntry.subscribers = Math.max(0, activeEntry.subscribers - 1);
+      if (activeEntry.subscribers === 0) {
+        if (inFlight.get(key) === activeEntry) inFlight.delete(key);
+        activeEntry.controller.abort();
+      }
+      resolve(null);
+    };
+    externalSignal.addEventListener("abort", onAbort, { once: true });
+    void activeEntry.promise.then(
+      (payload) => {
+        if (settled) return;
+        settled = true;
+        externalSignal.removeEventListener("abort", onAbort);
+        resolve(payload);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        externalSignal.removeEventListener("abort", onAbort);
+        resolve(null);
+      },
+    );
+  });
 }
+
+artifactsStore.onReset(clearArtifactThumbnailCache);

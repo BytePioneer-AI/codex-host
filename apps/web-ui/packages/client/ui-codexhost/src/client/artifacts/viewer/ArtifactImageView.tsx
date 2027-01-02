@@ -58,6 +58,10 @@ import {
   ArtifactAnnotationPins,
   type PendingPinComposer,
 } from "../annotations/ArtifactAnnotationPins.tsx";
+import {
+  getCachedArtifactImageBytes,
+  setCachedArtifactImageBytes,
+} from "../library/artifact-thumbnail-cache.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
 import { decodeArtifactFileBytes } from "./web-sandbox.ts";
@@ -210,7 +214,11 @@ async function fetchFullArtifactImageBytes(params: {
   readonly hostId?: string | undefined;
   readonly mediaType?: string | undefined;
   readonly signal: AbortSignal;
-}): Promise<{ readonly bytes: Uint8Array<ArrayBuffer>; readonly mediaType: string }> {
+}): Promise<{
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly mediaType: string;
+  readonly truncated: boolean;
+}> {
   const first = await readArtifactFile(params.artifactId, {
     version: params.version,
     path: params.path,
@@ -248,7 +256,40 @@ async function fetchFullArtifactImageBytes(params: {
   return {
     bytes: chunks.length === 1 ? toOwnedBytes(chunks[0]!) : concatByteChunks(chunks),
     mediaType: resolvedMedia,
+    truncated,
   };
+}
+
+async function resolveFullArtifactImageBytes(params: {
+  readonly artifactId: string;
+  readonly version: number;
+  readonly path: string;
+  readonly hostId?: string | undefined;
+  readonly mediaType?: string | undefined;
+  readonly signal: AbortSignal;
+}): Promise<{ readonly bytes: Uint8Array<ArrayBuffer>; readonly mediaType: string }> {
+  const cached = getCachedArtifactImageBytes({
+    artifactId: params.artifactId,
+    version: params.version,
+    path: params.path,
+    hostId: params.hostId,
+  });
+  if (cached !== null) {
+    return { bytes: cached.bytes, mediaType: cached.mediaType };
+  }
+  const fetched = await fetchFullArtifactImageBytes(params);
+  if (!params.signal.aborted && !fetched.truncated) {
+    setCachedArtifactImageBytes({
+      artifactId: params.artifactId,
+      version: params.version,
+      path: params.path,
+      hostId: params.hostId,
+      bytes: fetched.bytes,
+      mediaType: fetched.mediaType,
+      truncated: fetched.truncated,
+    });
+  }
+  return { bytes: fetched.bytes, mediaType: fetched.mediaType };
 }
 
 function createImageAsset(bytes: Uint8Array<ArrayBuffer>, mediaType: string): LoadedImageAsset {
@@ -444,12 +485,29 @@ export function ArtifactImageView({
       };
     }
 
+    const cached = getCachedArtifactImageBytes({
+      artifactId,
+      version,
+      path: entryPath,
+      hostId,
+    });
+    if (cached !== null) {
+      const next = createImageAsset(cached.bytes, cached.mediaType);
+      activeUrl = next.url;
+      setAsset(next);
+      setLoading(false);
+      setLoadError(false);
+      return () => {
+        if (activeUrl !== null) URL.revokeObjectURL(activeUrl);
+      };
+    }
+
     const controller = new AbortController();
     setLoading(true);
     setLoadError(false);
     setAsset(null);
 
-    void fetchFullArtifactImageBytes({
+    void resolveFullArtifactImageBytes({
       artifactId,
       version,
       path: entryPath,
@@ -502,7 +560,7 @@ export function ArtifactImageView({
     setCompareToSize(null);
 
     void Promise.all([
-      fetchFullArtifactImageBytes({
+      resolveFullArtifactImageBytes({
         artifactId,
         version: compareFromVersion,
         path: entryPath,
@@ -510,7 +568,7 @@ export function ArtifactImageView({
         mediaType,
         signal: controller.signal,
       }),
-      fetchFullArtifactImageBytes({
+      resolveFullArtifactImageBytes({
         artifactId,
         version: compareToVersion,
         path: entryPath,

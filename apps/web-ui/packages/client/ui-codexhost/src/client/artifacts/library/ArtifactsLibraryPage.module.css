@@ -48,6 +48,7 @@
 }
 
 .scrollerReceded {
+  --dsh-anim-play-state: paused;
   transform: scale(0.98);
   opacity: 0;
   visibility: hidden;
@@ -56,6 +57,11 @@
     transform var(--dsw-duration-slow) var(--dsw-ease-out),
     opacity var(--dsw-duration-normal) var(--dsw-ease-out),
     visibility 0s linear var(--dsw-duration-normal);
+}
+
+.scrollerSheetBacked {
+  --dsh-anim-play-state: paused;
+  pointer-events: none;
 }
 
 .container {

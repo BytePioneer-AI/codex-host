@@ -1,7 +1,7 @@
 /** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
 import clsx from "clsx";
 import { PanelLeftCloseIcon, PenNewSquareIcon } from "@solar-icons/react/linear";
-import { Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Tooltip, triggerMobileHapticPress, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 // Type-only: pulls the frame's shell.leading slot and root standard hook declarations.
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
@@ -55,7 +55,8 @@ export function HeaderLeadingControls({
           className={clsx(css.iconButton, css.sidebarButton)}
           aria-label={t("toggle.open")}
           aria-keyshortcuts={shortcut?.aria}
-          onClick={() => {
+          onClick={(event) => {
+            triggerMobileHapticPress(event);
             toggleSidebar();
           }}
         >

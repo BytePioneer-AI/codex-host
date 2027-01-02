@@ -24,6 +24,7 @@ import {
   PhoneSidebarProvider,
   replaceMotionLease,
   Toast,
+  triggerMobileHapticPress,
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -890,7 +891,8 @@ export function AppFrame({
             className={css.phoneBackdrop}
             aria-label={t("close")}
             tabIndex={-1}
-            onClick={() => {
+            onClick={(event) => {
+              triggerMobileHapticPress(event);
               if (stageRef.current?.getAttribute("data-phone-stage-active") !== "right") {
                 setPhoneOpen(false);
               }

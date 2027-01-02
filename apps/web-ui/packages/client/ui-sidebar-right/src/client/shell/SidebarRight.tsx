@@ -34,6 +34,7 @@ import type { SplitWorkspaceSummary } from "@deepseek-ai/dsh-client-ui-conversat
 import {
   IconPanelLeftOutlineRegular,
   Tooltip,
+  triggerMobileHapticPress,
   useBackDismiss,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -465,7 +466,8 @@ function PanelChrome({
           aria-label={t("chrome.collapseAria")}
           aria-keyshortcuts={toggle?.aria}
           data-sidebar-right-toggle
-          onClick={() => {
+          onClick={(event) => {
+            triggerMobileHapticPress(event);
             actions.toggleExpanded(sessionId);
           }}
         >

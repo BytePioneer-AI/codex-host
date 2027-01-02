@@ -33,6 +33,7 @@ import {
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
+  triggerMobileHapticPress,
   UiIcon,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -426,7 +427,8 @@ export function SidebarRoot({
         className={clsx(css.iconButton, css.toggle)}
         aria-label={toggleLabel}
         aria-keyshortcuts={shortcut?.aria}
-        onClick={() => {
+        onClick={(event) => {
+          triggerMobileHapticPress(event);
           toggleSidebar();
         }}
       >

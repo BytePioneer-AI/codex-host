@@ -36,6 +36,14 @@ export function triggerMobileHapticImpact(style: MobileHapticImpactStyle = "ligh
   }
 }
 
+/**
+ * Light impact for a control that moves a whole surface. Shell buttons vibrate natively and then
+ * click their web twin from script, so an untrusted click stays silent.
+ */
+export function triggerMobileHapticPress(event: { readonly nativeEvent: Event }): void {
+  if (event.nativeEvent.isTrusted) triggerMobileHapticImpact("light");
+}
+
 export function triggerMobileHapticSelection(): void {
   const bridge = getMobileHapticsBridge();
   if (typeof bridge?.selection !== "function") return;

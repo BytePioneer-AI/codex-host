@@ -531,6 +531,7 @@ export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
 export {
   triggerMobileHapticImpact,
   triggerMobileHapticNotification,
+  triggerMobileHapticPress,
   triggerMobileHapticSelection,
 } from "./mobile-haptics.ts";
 export type {

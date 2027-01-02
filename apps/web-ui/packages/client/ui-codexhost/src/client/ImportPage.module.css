@@ -631,3 +631,22 @@
     min-height: 36px;
   }
 }
+
+/* Phone: start the header below the floating menu button and the status bar,
+   level with the Plugin Center close button. */
+:global([data-phone]) .page:not(.embedded) .header {
+  padding-top: calc(max(52px, env(safe-area-inset-top, 0px) + 48px) + 8px);
+}
+
+/* Phone: hide content that scrolls up under the status bar / Dynamic Island. */
+:global([data-phone]) .page:not(.embedded)::before {
+  content: "";
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: block;
+  height: env(safe-area-inset-top, 0px);
+  margin-bottom: calc(-1 * env(safe-area-inset-top, 0px));
+  background: var(--dsw-alias-bg-base);
+  pointer-events: none;
+}

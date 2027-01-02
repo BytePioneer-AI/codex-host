@@ -10,7 +10,7 @@
 }
 
 /* Subtle ambient iridescent radial wash across the top showcase stage */
-.page::before {
+.page::after {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
@@ -23,7 +23,7 @@
     radial-gradient(ellipse 46% 52% at 50% 8%, rgb(126 196 192 / 11%) 0%, transparent 74%);
 }
 
-:global(body[data-ds-dark-theme]) .page::before {
+:global(body[data-ds-dark-theme]) .page::after {
   background:
     radial-gradient(ellipse 58% 72% at 20% -12%, rgb(110 156 255 / 17%) 0%, transparent 72%),
     radial-gradient(ellipse 54% 66% at 80% -8%, rgb(192 118 255 / 14%) 0%, transparent 72%),
@@ -1050,4 +1050,24 @@
   .toolbarPill {
     transition: none;
   }
+}
+
+/* Phone: start the header below the floating menu button and the status bar,
+   level with the Plugin Center close button (safe area + 48px, plus the 8px
+   the Plugin Center page adds above its hero header). */
+:global([data-phone]) .header {
+  padding-top: calc(max(52px, env(safe-area-inset-top, 0px) + 48px) + 8px);
+}
+
+/* Phone: hide content that scrolls up under the status bar / Dynamic Island. */
+:global([data-phone]) .page::before {
+  content: "";
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: block;
+  height: env(safe-area-inset-top, 0px);
+  margin-bottom: calc(-1 * env(safe-area-inset-top, 0px));
+  background: var(--dsw-alias-bg-base);
+  pointer-events: none;
 }

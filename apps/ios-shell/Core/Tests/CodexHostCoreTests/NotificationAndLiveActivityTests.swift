@@ -55,8 +55,33 @@ struct NotificationAndLiveActivityTests {
 
         let reparsed = try #require(NotificationDeepLink.parse(url: url))
         #expect(reparsed.hostId == "host-abc-123")
+        #expect(reparsed.hostProfileId == "")
         #expect(reparsed.sessionId == "sess_42")
         #expect(reparsed.roomId == "room-9")
+
+        // Optional hostProfileId survives URL round-trip while legacy URLs without it remain valid.
+        let profileUUID = UUID()
+        let profiledLink = NotificationDeepLink(
+            hostId: "host-abc-123",
+            hostProfileId: profileUUID.uuidString,
+            sessionId: "sess_42",
+            roomId: "room-9"
+        )
+        let profiledURL = try #require(profiledLink.buildURL())
+        #expect(
+            profiledURL.absoluteString
+                == "codexhost://open?hostId=host-abc-123&sessionId=sess_42&roomId=room-9&hostProfileId=\(profileUUID.uuidString)"
+        )
+        let reparsedProfiled = try #require(NotificationDeepLink.parse(url: profiledURL))
+        #expect(reparsedProfiled.hostId == "host-abc-123")
+        #expect(reparsedProfiled.hostProfileId == profileUUID.uuidString)
+        #expect(reparsedProfiled.sessionId == "sess_42")
+        #expect(reparsedProfiled.roomId == "room-9")
+
+        // Oversized or control-character hostProfileId is rejected.
+        let oversizedProfile = String(repeating: "p", count: NotificationDeepLink.maxFieldLength + 1)
+        #expect(NotificationDeepLink.parse(urlString: "codexhost://open?hostId=h1&hostProfileId=\(oversizedProfile)") == nil)
+        #expect(NotificationDeepLink.parse(urlString: "codexhost://open?hostId=h1&hostProfileId=abc%0Adef") == nil)
 
         // Percent-encoded characters survive round-trip.
         let encodedLink = NotificationDeepLink(
@@ -354,6 +379,103 @@ struct NotificationAndLiveActivityTests {
         #expect(hostlessLink.resolveTargetHostID(in: [hostB], activeHostID: hostB.id) == nil)
         #expect(hostlessLink.resolveTargetHostID(in: [hostB], activeHostID: nil) == nil)
         #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: nil) == nil)
+
+        // Empty hostId with hostProfileId still fails closed.
+        let hostlessWithProfile = NotificationDeepLink(
+            hostId: "",
+            hostProfileId: directHost.id.uuidString,
+            sessionId: "sess-1",
+            roomId: ""
+        )
+        #expect(hostlessWithProfile.resolveTargetHostID(in: [directHost], activeHostID: directHost.id) == nil)
+    }
+
+    @Test func deepLinkPreservesLanProfileWhenLanAndRelayShareHostId() {
+        let sharedHostId = "shared-mac-host-id"
+        let relayProfile = HostProfile(
+            id: UUID(),
+            name: "Mac (Relay)",
+            origin: "https://app.chost.dev",
+            lastOpenedAt: Date(timeIntervalSince1970: 1_000),
+            relayV2: RelayV2Profile(relayUrl: "https://ws.chost.dev", hostId: sharedHostId)
+        )
+        let lanProfile = HostProfile(
+            id: UUID(),
+            name: "Mac (LAN)",
+            origin: "http://192.168.1.8:3210",
+            lastOpenedAt: Date(timeIntervalSince1970: 2_000),
+            serverHostId: sharedHostId
+        )
+        let otherHost = HostProfile(
+            id: UUID(),
+            name: "Other Mac",
+            origin: "https://app.chost.dev",
+            lastOpenedAt: Date(timeIntervalSince1970: 3_000),
+            relayV2: RelayV2Profile(relayUrl: "https://ws.chost.dev", hostId: "other-host-id")
+        )
+        let hosts = [relayProfile, lanProfile, otherHost]
+
+        // Warm resume without hostProfileId (e.g., APNs alert or push-to-start Live Activity):
+        // stays on whichever matching profile is currently active.
+        let hostOnlyLink = NotificationDeepLink(hostId: sharedHostId, sessionId: "sess-1", roomId: "")
+        #expect(hostOnlyLink.resolveTargetHostID(in: hosts, activeHostID: lanProfile.id) == lanProfile.id)
+        #expect(hostOnlyLink.resolveTargetHostID(in: hosts, activeHostID: relayProfile.id) == relayProfile.id)
+
+        // Cold start without hostProfileId selects the most recently opened matching profile
+        // regardless of array order, and falls back to Relay when timestamps are equal/absent.
+        #expect(hostOnlyLink.resolveTargetHostID(in: hosts, activeHostID: nil) == lanProfile.id)
+        let relayNewer = HostProfile(
+            id: relayProfile.id,
+            name: relayProfile.name,
+            origin: relayProfile.origin,
+            lastOpenedAt: Date(timeIntervalSince1970: 4_000),
+            relayV2: relayProfile.relayV2
+        )
+        #expect(hostOnlyLink.resolveTargetHostID(in: [lanProfile, relayNewer], activeHostID: nil) == relayNewer.id)
+
+        let relayNeverOpened = HostProfile(
+            id: relayProfile.id,
+            name: relayProfile.name,
+            origin: relayProfile.origin,
+            relayV2: relayProfile.relayV2
+        )
+        let lanNeverOpened = HostProfile(
+            id: lanProfile.id,
+            name: lanProfile.name,
+            origin: lanProfile.origin,
+            serverHostId: sharedHostId
+        )
+        #expect(hostOnlyLink.resolveTargetHostID(in: [lanNeverOpened, relayNeverOpened], activeHostID: nil) == relayNeverOpened.id)
+
+        // Explicit hostProfileId from a locally started Live Activity restores LAN on cold start
+        // even if Relay has a newer lastOpenedAt.
+        let lanProfiledLink = NotificationDeepLink(
+            hostId: sharedHostId,
+            hostProfileId: lanProfile.id.uuidString,
+            sessionId: "sess-1",
+            roomId: ""
+        )
+        #expect(lanProfiledLink.resolveTargetHostID(in: [relayNewer, lanProfile], activeHostID: nil) == lanProfile.id)
+
+        // Deleted explicit hostProfileId falls back cleanly to another profile for the same hostId.
+        #expect(lanProfiledLink.resolveTargetHostID(in: [relayProfile, otherHost], activeHostID: nil) == relayProfile.id)
+
+        // Cross-host hostProfileId mismatch cannot hijack routing onto another computer.
+        let crossHostTampered = NotificationDeepLink(
+            hostId: "other-host-id",
+            hostProfileId: lanProfile.id.uuidString,
+            sessionId: "sess-2",
+            roomId: ""
+        )
+        #expect(crossHostTampered.resolveTargetHostID(in: hosts, activeHostID: lanProfile.id) == otherHost.id)
+
+        let unknownHostWithLocalProfile = NotificationDeepLink(
+            hostId: "unknown-host-id",
+            hostProfileId: lanProfile.id.uuidString,
+            sessionId: "sess-3",
+            roomId: ""
+        )
+        #expect(unknownHostWithLocalProfile.resolveTargetHostID(in: hosts, activeHostID: lanProfile.id) == nil)
     }
 
     @Test func runningStartedAtRemainsStableWithinSameRunningPhase() {

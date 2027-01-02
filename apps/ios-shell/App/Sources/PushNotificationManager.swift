@@ -406,6 +406,7 @@ final class PushNotificationManager: ObservableObject {
 
         liveActivityManager.syncForegroundState(
             state,
+            hostProfileId: hostUUID,
             hostId: hostId,
             hostName: hostName,
             preferences: preferences

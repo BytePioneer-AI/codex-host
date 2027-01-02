@@ -17,7 +17,7 @@ const SHERPA_TAG = "v2.0.4";
 const MODEL_URL =
   "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2";
 const MODEL_ARCHIVE_BYTES = 163_002_883;
-const MODEL_ARCHIVE_SHA256 = "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b5952358d83dfd347e";
+const MODEL_ARCHIVE_SHA256 = "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e";
 export const VOICE_LOCAL_MODEL_NAME = "SenseVoice Small (中英混合 · int8)";
 export const VOICE_LOCAL_MODEL_APPROX_BYTES = 158 * 1024 * 1024;
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
@@ -60,7 +60,7 @@ const RUNTIME_ASSETS: Readonly<Record<string, RuntimeAsset>> = {
   "linux-arm64": {
     file: "sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2",
     bytes: 43_867_763,
-    sha256: "e17a7c8a8871863f7d6ea5521d3661ac9700dbf5ee131772834fbe17a1eced4e",
+    sha256: "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e",
   },
   "win32-x64": {
     file: "sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts.tar.bz2",

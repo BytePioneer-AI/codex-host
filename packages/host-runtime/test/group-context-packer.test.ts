@@ -20,6 +20,32 @@ import { GROUP_UNREAD_FILE_MAX_BYTES } from "../src/group-unread-file.js";
 import { validateGroupRoster } from "../src/group-room-members.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
+it("shows actionable task references to the leader and bound owner", () => {
+  const lead = groupMember("lead"),
+    lab = groupMember("lab"),
+    other = groupMember("other");
+  const room = groupRoom([lead, lab, other], {
+    leaderMemberId: lead.memberId,
+    assignments: [
+      {
+        sourceSeq: 1,
+        version: 2,
+        attempt: 1,
+        ownerId: lab.memberId,
+        ownerThreadId: lab.threadId,
+        afterSeq: 1,
+        status: "assigned",
+      },
+    ],
+  });
+  const context = (member: GroupMember) =>
+    packGroupContext(room, member, [groupMessage(room.roomId, 2, "continue")]);
+  expect(context(lead)).toContain("#1 v2 assigned");
+  expect(context(other)).not.toContain("#1 v2");
+  expect(context(lab)).toContain("#1 v2 assigned");
+  expect(context({ ...lab, threadId: other.threadId })).not.toContain("#1 v2");
+});
+
 it("packs only unread public messages from other Threads and includes rules and roster only when needed", () => {
   const self = groupMember("pi", { lastDeliveredSeq: 2 });
   const other = groupMember("other", {

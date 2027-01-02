@@ -66,7 +66,7 @@ function recycleText(result: SessionsRecycleResult): string {
 }
 
 /** Flatten compact fields without JSON quoting or string escaping. */
-function fields(value: unknown, prefix = ""): string[] {
+export function fields(value: unknown, prefix = ""): string[] {
   if (value === undefined) return [];
   if (value !== null && typeof value === "object") {
     const entries = Object.entries(value);

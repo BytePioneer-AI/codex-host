@@ -2,6 +2,19 @@
 
 Multi-Harness Group Chat lets users bring multiple independent native Threads—created from Custom Agent Roles, plain Harnesses, or attached from existing Threads—into a single collaborative room (peer-to-peer by default, with an optional Leader Mode) while keeping every member's underlying native Thread intact and first-class.
 
+`codexhost group task <roomId>` 读取公开任务及汇总。以公开普通消息序号为任务标识，原消息应写清产物与验收条件。以下示例假设任务来源为 12，实际交付回复为 18。各动作由对应成员在自己的线程执行，版本取自最新回读。
+
+```text
+codexhost group task <roomId> assign --from 12 --member @lab --expected-version 0
+codexhost group post <roomId> --reply-to 12 --message "交付报告已完成，见 report.pdf"
+codexhost group task <roomId> submit --from 12 --evidence 18 --expected-version 1
+codexhost group task <roomId> accept --from 12 --expected-version 2
+```
+
+- 任务读取使用 `/v1/group/tasks`，允许只读客户端。`/v1/group/task/update` 的指派、交接和验收由当前本地领队或显式 dispatch 客户端执行，本机默认 CLI 凭据不能写入。仅绑定的本地负责人可提交。原生审批和用户专属决策保留原流程。
+- 每群最多 100 条任务，保存在房间元数据内。房间锁与版本检查串行化写入。交付证据必须是指派后当前负责线程产生的公开回复，带轮次标识并引用或由源消息触发。提交后仍需单独验收。成员被移除、静默或改绑时，未完成任务提示 `handoff`。确认旧操作已停止后使用 `handoff` 加 `--member` 和当前版本，开始新的尝试并清空旧待验引用。已验收任务不再改派。
+- 重启后先读任务核对 `attempt`、`version` 和证据。更新任务不会启动、取消或重放执行。正常发消息时才按原有路由唤醒。下次唤醒在预算允许时向本地领队和对应负责人提示最多 8 项未完成任务引用。远端席位、自动重试、原生审批代签不在该协议内。
+
 ## Core Model
 
 群聊 CLI 优先使用 Host 已验证的线程绑定。共享 Runtime 以所有已注册连接（含代理连接）上正在执行的原生线程去重，排队中的线程不参与判定。缺少绑定时，仅有唯一活跃线程且标识匹配才能采用该身份。返回 `FORBIDDEN` 时，`details.reason` 用 `ambiguous_thread` 和 `unbound_thread` 区分多线程歧义与未确认身份。此检查不授予群成员资格。

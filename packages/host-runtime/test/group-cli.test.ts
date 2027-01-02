@@ -1,4 +1,7 @@
 import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { groupRoom, groupMember, groupMessage } from "./group-chat-fixture.js";
+import { changeAssignment } from "../src/group-assignments.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -74,6 +77,155 @@ async function cli(environment: NodeJS.ProcessEnv, arguments_: string[], text?: 
     error: diagnosticOutput.read()?.toString() ?? "",
   };
 }
+
+it("excludes replies already appended when room metadata lagged during a crash", async () => {
+  const owner = groupMember("lab");
+  const room = groupRoom([owner], { lastSeq: 1 });
+  const directory = mkdtempSync(path.join(tmpdir(), "codexhost-recovery-"));
+  const store = new MappingStore({ directory });
+  await store.initialize();
+  try {
+    await store.saveGroupRoom(room);
+    await store.appendGroupMessage(groupMessage(room.roomId, 1, "deliver"));
+    await store.appendGroupMessage(
+      groupMessage(room.roomId, 2, "prior", {
+        senderType: "agent",
+        senderMemberId: owner.memberId,
+        senderThreadId: owner.threadId,
+        sourceTurnId: "prior",
+        replyToSeq: 1,
+      }),
+    );
+    const source = { roomId: room.roomId, sourceSeq: 1 };
+    await changeAssignment(
+      room,
+      { ...source, action: "assign", expectedVersion: 0, member: owner.handle },
+      undefined,
+      store,
+    );
+    await expect(
+      changeAssignment(
+        room,
+        { ...source, action: "submit", expectedVersion: 1, evidenceSeq: 2 },
+        owner.threadId,
+        store,
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  } finally {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("recovers versioned public assignments without waking or approving", async () => {
+  const registry = new DelegationControlRegistry();
+  const onDelegationApi = (api: Parameters<typeof registry.register>[0]) =>
+    registry.register(api, { harnessCatalog: true });
+  let fixture = createFixture({ onDelegationApi });
+  const token = "test-control-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: process.cwd(),
+      leaderMemberIndex: 0,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead" },
+        { kind: "harness", harnessId: "pi", handle: "lab" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const run = (seat: number, ...args: string[]) =>
+      cli(
+        {
+          CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+          CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, members[seat]!.threadId),
+        },
+        ["group", ...args, "--format", "compact"],
+      );
+    const post = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: "deliver report",
+      targetMemberIds: [],
+    });
+    if ("error" in post) throw new Error(post.error.message);
+    const task = (seat: number, action: string, version: number, ...args: string[]) =>
+      run(
+        seat,
+        "task",
+        roomId,
+        action,
+        "--from",
+        "1",
+        "--expected-version",
+        String(version),
+        ...args,
+      );
+    expect((await task(1, "assign", 0, "--member", "@lab")).code).toBe(1);
+    const assigned = await task(0, "assign", 0, "--member", "@lab");
+    expect(assigned.code, assigned.error).toBe(0);
+    const handoffs = await Promise.all([
+      task(0, "handoff", 1, "--member", "@lead"),
+      task(0, "handoff", 1, "--member", "@lead"),
+    ]);
+    expect(handoffs.map((a) => a.code).sort()).toEqual([0, 1]);
+    expect(JSON.parse(handoffs.find((a) => a.code === 1).error).error.code).toBe("CONFLICT");
+    expect(JSON.parse((await task(1, "submit", 2, "--evidence", "1")).error).error.code).toBe(
+      "FORBIDDEN",
+    );
+    const snapshot = await run(0, "task", roomId);
+    expect(JSON.parse(snapshot.output).tasks).toMatchObject([
+      { sourceSeq: 1, version: 2, attempt: 2, ownerId: members[0]!.memberId, status: "assigned" },
+    ]);
+    const read = await run(0, "read", roomId);
+    expect(JSON.parse(read.output).messages).toHaveLength(1);
+    expect((await task(0, "accept", 2)).code).toBe(1);
+    expect((await task(0, "submit", 2, "--evidence", "1")).code).toBe(1);
+    await registry.send({
+      threadId: members[0]!.threadId,
+      callerThreadId: members[1]!.threadId,
+      message: "publish report",
+    });
+    const reply = await run(0, "post", roomId, "--reply-to", "1", "--message", "report.pdf");
+    expect(reply.code, reply.error).toBe(0);
+    const submitted = await task(0, "submit", 2, "--evidence", "2");
+    expect(submitted.code, submitted.error).toBe(0);
+    expect(JSON.parse(submitted.output).tasks[0].turnId).toEqual(
+      JSON.parse(reply.output).message.sourceTurnId,
+    );
+    fixture.adapter.sessions[0]!.succeedTurn();
+    await closeFixture(fixture);
+    fixture = createFixture({
+      mappingStoreDirectory: fixture.mappingStoreDirectory,
+      onDelegationApi,
+    });
+    await fixture.ready;
+    const restored = await run(0, "task", roomId);
+    expect(restored.code, restored.error).toBe(0);
+    expect(JSON.parse(restored.output).tasks).toMatchObject([
+      { status: "submitted", version: 3, evidenceSeq: 2 },
+    ]);
+    const text = await cli(
+      {
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, members[0]!.threadId),
+      },
+      ["group", "task", roomId, "--format", "text"],
+    );
+    expect(text.code, text.error).toBe(0);
+    expect(text.output).toContain(`roomId: ${roomId}\n`);
+    expect(text.output).toContain("tasks.0.status: submitted\n");
+    expect(text.output).toContain("tasks.0.evidenceSeq: 2\n");
+    expect(text.output).toContain("summary.leader: 1\n");
+    expect((await task(0, "accept", 3)).code).toBe(0);
+    expect(JSON.parse((await run(1, "task", roomId)).output).summary.accepted).toBe(1);
+  } finally {
+    await internal.close();
+    registry.close();
+    await stopFixture(fixture);
+  }
+});
 
 it("keeps thread send and watch private when the leader posts through the managed CLI", async () => {
   const registry = new DelegationControlRegistry();
@@ -1000,6 +1152,23 @@ it("supports group list, member rebind, session reset, and system notices with r
     expect(afterResetAll.members.map((m) => m.threadId)).not.toContain(bobReset.member.threadId);
 
     // Shared room memory CLI: read/dispatch/agent scoping, optimistic locking, stdin, and --clear.
+    expect((await cli(readEnv, ["group", "task", room1.roomId])).code).toBe(0);
+    expect(
+      (
+        await cli(readEnv, [
+          "group",
+          "task",
+          room1.roomId,
+          "assign",
+          "--from",
+          "1",
+          "--expected-version",
+          "0",
+          "--member",
+          "@alice",
+        ])
+      ).error,
+    ).toContain("FORBIDDEN");
     const initialMem = await cli(readEnv, ["group", "memory", "read", room1.roomId]);
     expect(initialMem.code, initialMem.error).toBe(0);
     expect(JSON.parse(initialMem.output)).toMatchObject({

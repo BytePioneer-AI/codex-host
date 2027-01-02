@@ -304,7 +304,7 @@ interface TestHarness {
     reply: string,
   ) => void;
   messagesOf: (roomId: string) => Promise<GroupMessage[]>;
-  dispose: () => void;
+  dispose: () => Promise<void>;
 }
 
 async function createMixedTestHarness(options?: {
@@ -450,17 +450,18 @@ async function createMixedTestHarness(options?: {
     completeLocalTurn,
     completeRemoteTurn,
     messagesOf,
-    dispose: () => {
+    dispose: async () => {
       coordinator.close();
       host.close();
+      await store.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };
 }
 
 const activeHarnesses: TestHarness[] = [];
-afterEach(() => {
-  for (const h of activeHarnesses.splice(0)) h.dispose();
+afterEach(async () => {
+  for (const h of activeHarnesses.splice(0)) await h.dispose();
 });
 
 async function createHarness(options?: { disconnectTimeoutMs?: number }): Promise<TestHarness> {

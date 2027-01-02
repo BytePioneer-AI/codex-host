@@ -9,6 +9,8 @@ The response includes totalTurns (before message filtering), from, to and turns.
 Text messages output starts with totalTurns/from/to, then Thread metadata and ---; each Turn has a #<turnNumber> <status> section with verbatim user and final reply text. Compact result output keeps the latest nonempty progress while running, omitted once stopped.`;
 
 const COMMAND_HELP = {
+  "group task": `usage: codexhost group task <roomId> [assign|handoff|submit|accept] [--from <sourceSeq> --expected-version <n>] [--member @handle] [--evidence <replySeq>] [--format text|json|compact]
+省略动作查看任务。领队以版本 0 和 --member 登记公开消息，交接时指定新成员。负责人用 submit --evidence 关联公开交付回复，领队 accept 验收。更新不唤醒成员，不代签原生审批。`,
   "group list": `usage: codexhost group list [--thread <threadId>] [--format text|json|compact]
 List Group Rooms without message bodies. With --thread, list only rooms where that Thread is a non-removed member and include its member metadata. Managed member sessions see only rooms they belong to or created.`,
   "group create": `usage: codexhost group create [--name <title>] [--cwd <path>] (--member <spec> | --member-json <json> | --thread <threadId>)... [--description <text>] [--memory <text> | --memory-file <path|->] [--leader <@handle|index>] [--unmentioned-policy none|last_speaker|all] [--allow-agent-mentions true|false] [--max-agent-hops <0..200>] [--memory-max-bytes <bytes>] [--format text|json|compact]
@@ -20,7 +22,7 @@ Dissolve and delete a Group Room's metadata and message log. By default, member 
 With --archive-threads, archive eligible local member Threads created by this room (never archiving pre-existing attached Threads, remote Peer Threads, Threads still bound to another room, or currently busy Threads) and discard never-started draft Threads. Requires dispatch scope or a managed session.`,
   "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
 Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
-  "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
+  "group post": `usage: codexhost group post <roomId> [--to @handle]... [--reply-to <seq>] [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
 During a 1:1 Turn only the target room's active leader may post while relay is unpaused. Only explicit posts become public. Agent mentions and relay limits still apply. JSON includes message.seq and awakenedMemberIds (including queued wakes).
 Post a public message as the calling member Thread. Local CLI credentials cannot post group messages and get FORBIDDEN for every form, including --notice: post as the human user in the UI, or register an explicit dispatch client for scripts and integrations. Managed member sessions post as their bound Thread. With --notice (explicit dispatch clients only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member add": `usage: codexhost group member add <roomId> (--member <spec> | --member-json <json> | --thread <threadId>) [--handle <@handle>] [--name <displayName>] [--note <text>] [--cwd <path>] [--model <id>] [--thinking <option-id>] [--permission-mode <id>] [--worktree true|false] [--include-recent-history [true|false]] [--format text|json|compact]
@@ -227,6 +229,7 @@ export const DELEGATION_HELP = `usage:
   codexhost thread watches
   codexhost thread list
   codexhost group list [--thread <threadId>]
+  codexhost group task <roomId> [assign|handoff|submit|accept]
   codexhost group create [--name <title>] [--cwd <path>] (--member <spec> | --member-json <json> | --thread <threadId>)...
   codexhost group delete <roomId> [--archive-threads]
   codexhost group read <roomId>

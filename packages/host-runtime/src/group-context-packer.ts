@@ -253,6 +253,7 @@ function memoryBlock(
 function header(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
+    threadId?: string | undefined;
     memberId?: string | undefined;
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
@@ -269,6 +270,26 @@ function header(
     result += rulesBlock(room, self, includeOptionalHints, sidebarBrowserPrompt, artifactsPrompt);
   }
   result += activityBlock(room, self.memberId, activities);
+  if (
+    includeOptionalHints &&
+    self.hostId === undefined &&
+    self.memberId &&
+    room.assignments?.length
+  ) {
+    const leader = self.memberId === room.leaderMemberId;
+    const tasks = room.assignments.filter(
+      (t) =>
+        t.status !== "accepted" &&
+        (leader || (t.ownerId === self.memberId && self.threadId === t.ownerThreadId)),
+    );
+    if (tasks.length) {
+      const refs = tasks
+        .slice(-8)
+        .map((t) => `#${t.sourceSeq} v${t.version} ${t.status}`)
+        .join(", ");
+      result += `<tasks>${refs}. Read current assignments with "$CODEXHOST_CLI_PATH" group task ${room.roomId}. ${leader ? "Resolve routine questions and summarize verified results. Check prior evidence before reassigning." : "Reuse existing answers. Route routine questions to the leader."} Never approve native requests for others or repeat a pending human request.</tasks>\n`;
+    }
+  }
   if (!includeRoster) return result;
   result += "<roster>\n";
   for (const member of room.members) {

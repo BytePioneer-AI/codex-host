@@ -19,6 +19,7 @@ import {
   groupMemberHandleSchema,
   groupMemberIdSchema,
   groupRoomIdSchema,
+  groupTaskCommandSchema,
   groupUnmentionedPolicySchema,
   groupsAddMemberResultSchema,
   groupsCreateResultSchema,
@@ -59,12 +60,15 @@ import {
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
+import { fields as textFields } from "./delegation-cli-text.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import type { GroupRoomHost } from "./group-room-host.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
+export const GROUP_CLI_TASKS = "/v1/group/tasks";
+export const GROUP_CLI_TASK_UPDATE = "/v1/group/task/update";
 export const GROUP_CLI_CREATE = "/v1/group/create";
 export const GROUP_CLI_DELETE = "/v1/group/delete";
 export const GROUP_CLI_READ = "/v1/group/read";
@@ -90,9 +94,10 @@ export type GroupCliApi = Pick<
   | "rebindMemberFromCli"
   | "resetMemberFromCli"
   | "resetMembers"
-> & {
-  activeNativeThreadIds(): readonly string[];
-};
+> &
+  Partial<Pick<GroupRoomHost, "tasksFromCli">> & {
+    activeNativeThreadIds(): readonly string[];
+  };
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 
@@ -224,6 +229,25 @@ export function routeGroupCliRequest(
 ) {
   if (!api)
     throw new DelegationControlError("UNSUPPORTED", "Group Rooms are unavailable on this Host");
+  if (route === GROUP_CLI_TASKS || route === GROUP_CLI_TASK_UPDATE) {
+    const { callerThreadId, ...params } = body;
+    const agent = auth?.kind === "agent" ? auth : undefined;
+    const room = groupRoomIdSchema.safeParse(params.roomId);
+    if (!room.success) throw invalid("Provide one Group Room UUID");
+    const caller = agent ? resolveAgentThreadId(api, agent, callerThreadId, "read") : undefined;
+    if (!api.tasksFromCli)
+      throw new DelegationControlError("UNSUPPORTED", "当前 Host 不支持群任务");
+    if (route === GROUP_CLI_TASKS) return api.tasksFromCli(room.data, caller);
+    if (!auth || (auth.kind === "external-client" && auth.client === LOCAL_CLI_CLIENT_NAME))
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "群任务更新需要已识别成员或显式 dispatch 客户端",
+      );
+    const command = groupTaskCommandSchema.safeParse(params);
+    if (!command.success) throw invalid("无效的群任务更新，请查看 group task --help");
+    return api.tasksFromCli(room.data, caller, command.data);
+  }
+
   if (route === GROUP_CLI_LIST) {
     const { callerThreadId, ...list } = body;
     const parsed = groupCliListParamsSchema.safeParse(list);
@@ -656,6 +680,55 @@ export async function runGroupCli(input: {
   request(route: string, body: Record<string, unknown>): Promise<unknown>;
 }): Promise<string> {
   const baseCwd = input.cwd ?? process.cwd();
+
+  if (input.command === "task") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const [roomId, action] = positionals;
+
+    if (
+      positionals.length > 2 ||
+      !roomId ||
+      (roomId !== undefined && !groupRoomIdSchema.safeParse(roomId).success)
+    )
+      throw invalid("需要有效的群 UUID");
+    assertAllowedOptions(
+      options,
+      new Set(
+        action !== undefined ? ["--from", "--expected-version", "--member", "--evidence"] : [],
+      ),
+    );
+    const format = parseFormat(options);
+    const params: Record<string, unknown> = { ...(roomId ? { roomId } : {}) };
+    if (action !== undefined) {
+      const member = options.get("--member");
+      const update = groupTaskCommandSchema.safeParse({
+        roomId,
+        action,
+        sourceSeq: parseBoundedIntOption(options, "--from", 1, Number.MAX_SAFE_INTEGER),
+        expectedVersion: parseBoundedIntOption(
+          options,
+          "--expected-version",
+          0,
+          Number.MAX_SAFE_INTEGER,
+        ),
+        ...(member !== undefined ? { member: parseMemberHandleValue(member, "--member") } : {}),
+        ...(options.has("--evidence")
+          ? {
+              evidenceSeq: parseBoundedIntOption(options, "--evidence", 1, Number.MAX_SAFE_INTEGER),
+            }
+          : {}),
+      });
+      if (!update.success)
+        throw invalid("请检查任务动作、来源消息、版本号和参数，参见 group task --help");
+      Object.assign(params, update.data);
+    }
+    if (input.callerThreadId) params.callerThreadId = input.callerThreadId;
+    const result = await input.request(
+      action !== undefined ? GROUP_CLI_TASK_UPDATE : GROUP_CLI_TASKS,
+      params,
+    );
+    return renderOutput(format, result, format === "text" ? textFields(result).join("\n") : "");
+  }
 
   if (input.command === "list") {
     const { positionals, options } = parseDelegationArguments(input.arguments);
@@ -1111,7 +1184,9 @@ export async function runGroupCli(input: {
   assertAllowedOptions(
     options,
     new Set(
-      post ? ["--to", "--notice", "--message", "--message-file"] : ["--from", "--to", "--limit"],
+      post
+        ? ["--to", "--notice", "--message", "--message-file", "--reply-to"]
+        : ["--from", "--to", "--limit"],
     ),
   );
 
@@ -1121,6 +1196,8 @@ export async function runGroupCli(input: {
       throw invalid("--notice must be true or false");
     }
     const notice = rawNotice === "true";
+    const replyToSeq = parseBoundedIntOption(options, "--reply-to", 1, Number.MAX_SAFE_INTEGER);
+    if (notice && replyToSeq) throw invalid("--notice 与 --reply-to 不能同时使用");
     const rawTargets = repeated.get("--to") ?? [];
     if (notice && rawTargets.length > 0) {
       throw invalid("--notice cannot be combined with --to");
@@ -1140,6 +1217,7 @@ export async function runGroupCli(input: {
         roomId: roomId.data,
         content,
         handles,
+        ...(replyToSeq ? { replyToSeq } : {}),
         ...(notice ? { notice: true } : {}),
         ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
       }),

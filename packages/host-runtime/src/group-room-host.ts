@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { changeAssignment, taskSummary } from "./group-assignments.js";
 import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
@@ -30,7 +31,7 @@ import {
   type GroupMemberInteractionEntry,
   type GroupMessage,
   type GroupMessageScheduleMeta,
-  type GroupPendingWake,
+  type GroupTaskCommand,
   type GroupResetEntry,
   type GroupRoom,
   type GroupSteerStatus,
@@ -163,6 +164,7 @@ import {
   isRetryableStartTurnError,
   recordPublicReplyFailure,
   memberThreadKey,
+  pendingWakesForRoom,
   mergeWakes,
   nextWake,
   normalizeComparableGroupText,
@@ -1059,21 +1061,13 @@ export class GroupRoomHost {
     );
   }
 
-  #pendingWakesForRoom(room: GroupRoom): GroupPendingWake[] {
-    const byMember = new Map<string, GroupPendingWake>();
-    for (const [threadId, threadWakes] of this.#pending) {
-      if (!this.#isThreadDeferred(threadId)) continue;
-      for (const wake of threadWakes.values()) {
-        // Only ordinary queued messages can be steered by the user.
-        if (wake.roomId !== room.roomId || wake.failureAlert) continue;
-        byMember.set(wake.memberId, {
-          memberId: wake.memberId,
-          hop: wake.hop,
-          ...(wake.triggerSeq !== undefined ? { triggerSeq: wake.triggerSeq } : {}),
-        });
-      }
-    }
-    return room.members.flatMap(({ memberId }) => byMember.get(memberId) ?? []);
+  tasksFromCli(roomId: string, caller?: string, command?: GroupTaskCommand) {
+    return this.#lock(roomId, async () => {
+      const room = await this.#room(roomId);
+      if (command && (await changeAssignment(room, command, caller, this.options.store)))
+        await this.#save(room);
+      return taskSummary(room, caller);
+    });
   }
 
   #steerableFlight(roomId: string, member: GroupMember) {
@@ -1101,7 +1095,9 @@ export class GroupRoomHost {
   }
 
   #withRuntimeState(room: GroupRoom): GroupRoom {
-    const pendingWakes = this.#pendingWakesForRoom(room);
+    const pendingWakes = pendingWakesForRoom(room, this.#pending, (key) =>
+      this.#isThreadDeferred(key),
+    );
     const steerTargets = room.members.flatMap((member) => {
       const expectedTurnId =
         member.status === "active" && this.options.activeTurn(memberThreadKey(member));

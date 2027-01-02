@@ -1,37 +1,21 @@
-.controls {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  max-width: 100%;
+.row {
+  flex-wrap: nowrap;
 }
 
-.moreTrigger {
-  height: 32px;
-  min-height: 32px;
-  padding: 0 10px 0 12px;
-  border-radius: var(--dsw-radius-sm);
-  font-size: var(--dsw-font-xs-13-font-size);
-  line-height: var(--dsw-font-xs-13-line-height);
+.control {
+  flex-shrink: 0;
 }
 
-.moreTrigger.moreTriggerActive {
-  border-color: var(--dsw-alias-border-l1);
-  color: var(--dsw-alias-label-primary);
-  font-weight: 500;
+.trigger {
+  width: 160px;
 }
 
-.moreTrigger.moreTriggerOpen {
-  border-color: var(--dsw-alias-border-l1);
-}
-
-.moreMenu {
-  min-width: 148px;
+.menu {
+  min-width: 160px;
 }
 
 @media (pointer: coarse) {
-  .moreTrigger {
-    height: 44px;
+  .menu [role="menuitemradio"] {
     min-height: 44px;
   }
 }

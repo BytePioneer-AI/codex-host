@@ -314,14 +314,12 @@ async function selectAppearanceSettings(page, dialog, { theme, locale }, timeout
   }
 
   if (locale) {
-    const langBtn = dialog
-      .locator(
-        locale === "zh" ? 'button:has-text("中文"):visible' : 'button:has-text("English"):visible',
-      )
-      .first();
-    await langBtn.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 5000) });
-    await langBtn.click();
-    await page.waitForTimeout(200);
+    const trigger = dialog.locator('button[aria-haspopup="menu"]:has(> span[lang]):visible');
+    await trigger.click({ timeout: timeoutMs });
+    await page
+      .locator(`[role="menuitemradio"]:visible span[lang="${locale}"]`)
+      .click({ timeout: timeoutMs });
+    await waitForThemeAndLocale(page, { locale }, timeoutMs);
   }
 
   if (theme) {

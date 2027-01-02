@@ -321,7 +321,8 @@ const USAGE: &str = "usage:
   codexhost role list|check ...
   codexhost client add|list|set|remove ...
   codexhost events ...
-  codexhost browser tabs|open|snapshot|run|console|network|screenshot|run-code|close|status ...";
+  codexhost browser tabs|open|snapshot|run|console|network|screenshot|run-code|close|status ...
+  codexhost computer status|tools|call|enable|disable|local-status ...";
 
 fn usage() {
     eprintln!("{USAGE}");
@@ -382,7 +383,8 @@ fn delegation_cli_command(
         .arg(node_entrypoint_path(host_runtime))
         .arg("--codexhost-delegation-cli")
         .args(arguments)
-        .env(CODEXHOST_CLI_PATH_ENV, executable);
+        .env(CODEXHOST_CLI_PATH_ENV, executable)
+        .env(LAUNCHER_EXECUTABLE_ENV, executable);
     command
 }
 
@@ -393,10 +395,9 @@ fn run_delegation_cli(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let status =
         delegation_cli_command(&node, &resources.host_runtime, &executable, arguments).status()?;
     if status.success() {
-        Ok(())
-    } else {
-        std::process::exit(status.code().unwrap_or(1));
+        return Ok(());
     }
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 /// Prefer the bundled Node; npm installations have none and use the Host's.
@@ -2219,6 +2220,7 @@ fn run_internal(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match arguments.first().map(String::as_str) {
         Some("ssh-askpass") => ssh_askpass::run(&arguments[1..]),
         Some("process-identity") => internal_commands::process_identity(&arguments[1..]),
+        Some("computer-files") => codexhost_platform::computer_files(&arguments[1..]),
         Some("list-fonts") => internal_commands::list_fonts(&arguments[1..]),
         _ => Err(
             "usage: codexhost internal <ssh-askpass [prompt...] | process-identity [--pid <u32>] | list-fonts | exec-disclaimed -- <absolute-program> [args...]>"

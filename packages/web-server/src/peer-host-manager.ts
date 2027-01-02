@@ -1,3 +1,4 @@
+import { localPeerOptions } from "./peer-computer-client.ts";
 import { randomUUID } from "node:crypto";
 import * as c from "@codexhost/shared-contracts";
 import type { ArtifactsPeerChangeEvent } from "./artifacts/rpc.ts";
@@ -138,6 +139,9 @@ export class PeerHostManager {
   private readonly upgrades: PeerUpgradeCoordinator;
   private readonly nameSync = new PeerNameSyncTracker();
   onChange?: (hostId?: string) => void;
+  computerOptions?: (
+    hosts: c.DelegationRemoteHostOption[],
+  ) => Promise<c.DelegationRemoteHostOption[]>;
   onPeerRemoved?: (hostId: string) => void;
   onThreadChanged?: (hostId: string, threadId: string) => unknown;
   onThreadInteraction?: (hostId: string, threadId: string) => unknown;
@@ -1467,19 +1471,7 @@ export class PeerHostManager {
     localHost?: { hostname?: string; delegationAvailable?: boolean },
   ): c.DelegationRemoteHostOption[] {
     if (sessionHostId === "local") {
-      return [...this.clients.values()]
-        .filter(
-          (p) =>
-            p.record.enabled &&
-            p.state === "connected" &&
-            p.manifest?.capabilities?.delegation === 1,
-        )
-        .map((p) => ({
-          hostId: c.remotePeerHostId(p.record.peerId),
-          name: p.record.name,
-          ...(p.record.color !== undefined ? { color: p.record.color } : {}),
-          ...(p.manifest?.hostname ? { hostname: p.manifest.hostname } : {}),
-        }));
+      return localPeerOptions(this.clients.values());
     }
     if (c.peerIdFromRemoteHostId(sessionHostId) === undefined) return [];
     const sourceClient = this.client(sessionHostId);
@@ -1582,16 +1574,16 @@ export class PeerHostManager {
     };
     rpc.register(c.DELEGATION_REMOTE_HOSTS_METHOD, async (args, ctx) => {
       if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
-      const { sessionHostId } = c.delegationRemoteHostsParamsSchema.parse(requestOf(args));
-      const effectiveLocalHostname = readLocalName().localHostname;
-      return c.delegationRemoteHostsResultSchema.parse({
-        hosts: this.delegationRemoteHosts(sessionHostId ?? "local", {
-          ...(effectiveLocalHostname ? { hostname: effectiveLocalHostname } : {}),
-          ...(options.localDelegationAvailable === undefined
-            ? {}
-            : { delegationAvailable: options.localDelegationAvailable() }),
-        }),
+      const params = c.delegationRemoteHostsParamsSchema.parse(requestOf(args));
+      const hostId = params.sessionHostId ?? "local";
+      const hostname = readLocalName().localHostname;
+      const delegationAvailable = options.localDelegationAvailable?.();
+      let hosts = this.delegationRemoteHosts(hostId, {
+        ...(hostname ? { hostname } : {}),
+        ...(delegationAvailable === undefined ? {} : { delegationAvailable }),
       });
+      if (hostId === "local" && this.computerOptions) hosts = await this.computerOptions(hosts);
+      return c.delegationRemoteHostsResultSchema.parse({ hosts });
     });
     rpc.register(c.DELEGATION_HOST_HARNESSES_METHOD, async (args, ctx) => {
       if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");

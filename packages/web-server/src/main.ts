@@ -118,6 +118,7 @@ import {
   DESKTOP_SCREENSHOT_PATH,
 } from "@codexhost/shared-contracts/desktop-screenshot";
 import { DesktopScreenshots } from "./desktop-screenshot.ts";
+import { createPeerComputerService } from "./peer-computer-http.ts";
 import {
   SIDEBAR_BROWSER_COOKIES_PATH,
   SIDEBAR_BROWSER_FORWARD_PATH,
@@ -840,7 +841,19 @@ peerManager.register(rpc, {
     accountServices?.devicePairing?.notifyPeerReconnectRequested(nodeId);
   },
 });
+const peerComputer = createPeerComputerService(
+  dataRoot,
+  npmEntrypoint.CODEXHOST_NPM_PACKAGE_ROOT,
+  peerManager,
+  launcher,
+);
 const peerDelegationBridge = await startPeerDelegationBridge({
+  computer: peerComputer,
+  computerRoots: () =>
+    workspaces
+      .list()
+      .filter((w) => !w.remote)
+      .flatMap((w) => workspaces.rootPathsOf(w.workspaceId)),
   forwardBrowser: (request, signal) => peerBrowser.forward(request, signal),
   peerManager,
   peerAttachments,
@@ -889,6 +902,7 @@ const peerPortForwardServer = new PeerPortForwardServer({
   },
 });
 peerManager.onChange = (hostId) => {
+  if (hostId) peerComputer.pairingChanged(hostId);
   if (hostId !== undefined) {
     if (peerManager.client(hostId)?.record.enabled !== true) {
       peerPortForwardClient.closePeer(hostId);
@@ -901,6 +915,7 @@ peerManager.onChange = (hostId) => {
 };
 const previousPeerOnConnection = peerManager.onConnection;
 peerManager.onConnection = (hostId, online) => {
+  if (online) peerComputer.pairingChanged(hostId);
   if (!online) {
     peerPortForwardClient.closePeer(hostId);
     const client = peerManager.client(hostId);
@@ -916,6 +931,7 @@ peerManager.onConnection = (hostId, online) => {
   previousPeerOnConnection?.(hostId, online);
 };
 peerManager.onPeerRemoved = (hostId) => {
+  peerComputer.pairingChanged(hostId, true);
   try {
     workspaces.removeRemoteHostOrder(hostId);
   } finally {
@@ -1199,6 +1215,7 @@ const server = createWebServer((request, response) => {
         peerUpdateController,
         peerPairingEnabled: peerPairingEnabled(),
         peerDelegationSupported: chHost.realtime?.peerDelegationSupported?.() === true,
+        peerComputer,
         chHost,
         sessions,
         files,
@@ -1698,6 +1715,7 @@ function shutdown(exitCode = 0): Promise<void> {
       stopStateVectorRealtime?.();
       streams.close();
       webTelemetry.close();
+      await peerComputer.close();
       await peerDelegationBridge?.close();
       peerPortForwardClient.close();
       for (const s of [peerBrowser, peerPortForwardServer, peerManager]) s.close();

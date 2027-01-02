@@ -123,13 +123,61 @@ describe("external client MCP endpoint", () => {
       port: 0,
       clients,
       route,
-      streams: { "/mcp": externalClientMcp(route) },
+      streams: {
+        "/mcp": externalClientMcp(async (call, path, body) => {
+          if (path !== "/v1/computer") return route(call, path, body);
+          const request = body as { operation: string; command?: string };
+          if (request.operation === "exec") {
+            const timedOut = request.command === "slow";
+            return { succeeded: false, timedOut, exitCode: timedOut ? null : 7 };
+          }
+          return { isError: true, content: [{ type: "text", text: "denied" }] };
+        }),
+      },
       descriptorPath: path.join(directory, "endpoint.json"),
     });
   });
   afterEach(async () => {
     await server?.close();
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it("preserves driver failures on the outer MCP result", async () => {
+    const client = await connect();
+    try {
+      const reply = await client.callTool({
+        name: "computer_call",
+        arguments: { hostId: "remote-peer:desktop", tool: "click" },
+      });
+      expect(reply).toMatchObject({
+        isError: true,
+        structuredContent: { isError: true, content: [{ text: "denied" }] },
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("marks unsuccessful commands as MCP errors while retaining their results", async () => {
+    const client = await connect();
+    try {
+      for (const command of ["slow", "exit 7"]) {
+        const result = await client.callTool({
+          name: "computer_exec",
+          arguments: { hostId: "remote-peer:desktop", command },
+        });
+        expect(result).toMatchObject({
+          isError: true,
+          structuredContent: {
+            succeeded: false,
+            timedOut: command === "slow",
+            exitCode: command === "slow" ? null : 7,
+          },
+        });
+      }
+    } finally {
+      await client.close();
+    }
   });
 
   it("lists the delegation tools to an authorized MCP client", async () => {
@@ -157,6 +205,11 @@ describe("external client MCP endpoint", () => {
       "thread_watch",
       "thread_unwatch",
       "thread_watches",
+      "computer_status",
+      "computer_tools",
+      "computer_call",
+      "computer_exec",
+      "computer_files",
       "events_poll",
     ]);
     expect(tools.find((tool) => tool.name === "thread_watch_all")).toMatchObject({

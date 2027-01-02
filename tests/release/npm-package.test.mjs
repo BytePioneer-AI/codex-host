@@ -760,6 +760,19 @@ describe("npm package release", () => {
     ]);
   });
 
+  it("passes the native Windows launcher to npm computer calls", async () => {
+    const { result, calls } = await runGeneratedWrapperLifecycle(
+      "win32",
+      ["computer", "call", "screenshot", "--host", "remote-peer:desktop"],
+      [0],
+      { CODEXHOST_LAUNCHER_EXECUTABLE: undefined },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls[0].env.CODEXHOST_LAUNCHER_EXECUTABLE).toBe(
+      path.resolve(path.dirname(calls[0].args[0]), "..", "bin", "codexhost.exe"),
+    );
+  });
+
   it("passes background Web through without launching Desktop", async () => {
     const { result, calls } = await runGeneratedWrapperLifecycle(
       "darwin",

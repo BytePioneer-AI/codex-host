@@ -366,6 +366,48 @@ function hostPriority(host: PeerDelegationHostSummary): number {
   return (host.online ? 2 : 0) + (host.delegation ? 1 : 0);
 }
 
+/** Discover the unique Web instance that owns this target before sending an action. */
+export async function selectPeerBridge(
+  bridges: PeerDelegationBridgeDescriptor[],
+  hostId: string,
+  options: Parameters<typeof requestSingleBridge>[2] = {},
+): Promise<PeerDelegationBridgeDescriptor> {
+  const owners: PeerDelegationBridgeDescriptor[] = [];
+  const probes = await Promise.allSettled(
+    bridges.map(async (descriptor) => {
+      const value = await requestSingleBridge(
+        descriptor,
+        { operation: "hosts" },
+        {
+          ...options,
+          timeoutMs: Math.min(options.timeoutMs ?? 5000, 5000),
+        },
+      );
+      const parsed = peerDelegationHostsResultSchema.safeParse(value);
+      return parsed.success && parsed.data.hosts.some((host) => host.hostId === hostId)
+        ? descriptor
+        : undefined;
+    }),
+  );
+  if (options.signal?.aborted) throw abortTimeoutError();
+  for (const probe of probes) {
+    if (probe.status === "fulfilled" && probe.value) owners.push(probe.value);
+  }
+  if (owners.length === 0) {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "Remote peer is not configured or not enabled",
+    );
+  }
+  if (owners.length > 1) {
+    throw new DelegationControlError(
+      "PARENT_THREAD_AMBIGUOUS",
+      "Multiple local Web instances expose the same remote Peer",
+    );
+  }
+  return owners[0] as PeerDelegationBridgeDescriptor;
+}
+
 export function createRemotePeerDelegationClient(
   environment: NodeJS.ProcessEnv,
   options: {
@@ -430,47 +472,8 @@ export function createRemotePeerDelegationClient(
           buildOptions(),
         );
       }
-      const probeLeft = remainingTimeout();
-      const probeTimeout = Math.min(probeLeft ?? 5_000, 5_000);
-      const owners: PeerDelegationBridgeDescriptor[] = [];
-      const probes = await Promise.allSettled(
-        bridges.map(async (descriptor) => {
-          const value = await requestSingleBridge(
-            descriptor,
-            { operation: "hosts" },
-            {
-              ...options,
-              timeoutMs: probeTimeout,
-              ...(callOptions.signal ? { signal: callOptions.signal } : {}),
-            },
-          );
-          const parsed = peerDelegationHostsResultSchema.safeParse(value);
-          return parsed.success && parsed.data.hosts.some((host) => host.hostId === input.hostId)
-            ? descriptor
-            : undefined;
-        }),
-      );
-      if (callOptions.signal?.aborted) throw abortTimeoutError();
-      for (const probe of probes) {
-        if (probe.status === "fulfilled" && probe.value) owners.push(probe.value);
-      }
-      if (owners.length === 0) {
-        throw new DelegationControlError(
-          "INVALID_ARGUMENT",
-          "Remote peer is not configured or not enabled",
-        );
-      }
-      if (owners.length > 1) {
-        throw new DelegationControlError(
-          "PARENT_THREAD_AMBIGUOUS",
-          "Multiple local Web instances expose the same remote Peer",
-        );
-      }
-      return requestSingleBridge(
-        owners[0] as PeerDelegationBridgeDescriptor,
-        input,
-        buildOptions(),
-      );
+      const owner = await selectPeerBridge(bridges, input.hostId, buildOptions());
+      return requestSingleBridge(owner, input, buildOptions());
     },
   };
 }

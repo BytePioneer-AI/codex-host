@@ -462,6 +462,27 @@ function scanRemoteMentions(text: string): RankedRange[] {
   return results;
 }
 
+/** Computer use carriers `[@Label](subagent://codexhost-computer/<hostId>)`. */
+const COMPUTER_MENTION_RE =
+  /\[@([^\]\n\r]+)\]\((<)?subagent:\/\/codexhost-computer\/[A-Za-z0-9_%-]+(>)?\)/gu;
+
+function scanComputerMentions(text: string): RankedRange[] {
+  if (!text.includes("subagent://codexhost-computer/")) return [];
+  const results: RankedRange[] = [];
+  for (const match of text.matchAll(COMPUTER_MENTION_RE)) {
+    if (Boolean(match[2]) !== Boolean(match[3])) continue;
+    results.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      label: match[0],
+      kind: "session",
+      display: (match[1] ?? "").trim(),
+      priority: 0,
+    });
+  }
+  return results;
+}
+
 function scanRoleMentions(text: string): RankedRange[] {
   if (!text.includes("subagent://codexhost-role/")) return [];
   const results: RankedRange[] = [];
@@ -514,6 +535,7 @@ export function planUserTextRanges(
   explicit.push(
     ...scanHarnessMentions(text),
     ...scanRemoteMentions(text),
+    ...scanComputerMentions(text),
     ...scanRoleMentions(text),
     ...scanThreadMentions(text, webLinks),
     ...scanDshSessionMentions(text),

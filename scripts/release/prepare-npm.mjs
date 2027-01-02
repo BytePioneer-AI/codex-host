@@ -400,7 +400,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const version = ${JSON.stringify(version)};
 const minimumNodeVersion = ${JSON.stringify(NPM_MINIMUM_NODE_VERSION)};
@@ -680,6 +680,7 @@ if (userArguments.length === 0) {
   userArguments[0] === "delegate" ||
   userArguments[0] === "thread" ||
   userArguments[0] === "group" ||
+  userArguments[0] === "computer" ||
   userArguments[0] === "schedule" ||
   userArguments[0] === "browser" ||
   userArguments[0] === "ui" ||
@@ -721,6 +722,7 @@ if (userArguments.length === 0) {
       "  codexhost delegate start ...",
       "  codexhost thread send|cancel|rename|read|export|wait|answer|watch|unwatch|watch-all|unwatch-all|watches|list|file ...",
       "  codexhost group list|create|delete|read|post|member|reset|memory ...",
+      "  codexhost computer status|tools|call|enable|disable|local-status ...",
       "  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...",
       "  codexhost browser tabs|open|snapshot|run|dialog|console|network|screenshot|run-code|handoff|close|status ...",
       "  codexhost ui decide|render ...",
@@ -796,6 +798,7 @@ if (consoleArguments !== null) {
         ...(delegationArguments[0] === "schedule" && process.env.CODEXHOST_DATA_DIR
           ? { CODEXHOST_DATA_DIR: process.env.CODEXHOST_DATA_DIR }
           : {}),
+        ...(delegationArguments[0] === "computer" ? { CODEXHOST_LAUNCHER_EXECUTABLE: launcher } : {}),
         CODEXHOST_CLI_PATH: fileURLToPath(import.meta.url),
       },
       stdio: "inherit",

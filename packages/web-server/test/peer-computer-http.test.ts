@@ -768,13 +768,15 @@ test("bridge signs against the receiving node and expires the pin after key chan
     await import("../src/peer-computer-client.ts");
   const { servePeerV1Request } = await import("../src/peer-v1-http.ts");
   const root = await mkdtemp(join(tmpdir(), "computer-bridge-"));
+  const data = join(root, "web");
+  await mkdir(data);
   const source = join(root, "source");
   await mkdir(source);
   const a = await computerIdentity(source, launcher),
-    b = await computerIdentity(root, launcher);
+    b = await computerIdentity(data, launcher);
   let live = a.publicKey;
   const service = new PeerComputerService(
-    root,
+    data,
     undefined,
     () => "node-b",
     (id) =>
@@ -790,13 +792,13 @@ test("bridge signs against the receiving node and expires the pin after key chan
         publicKey: a.publicKey,
         grantId: randomUUID(),
         manual: false,
-        allowedRoots: [source],
+        allowedRoots: [root],
         capabilities: { files: true, gui: false, terminal: false, clipboard: false },
         updatedAt: 1,
       },
     },
   };
-  const grant = () => writeFile(join(root, PEER_COMPUTER_SETTINGS_FILE), JSON.stringify(config));
+  const grant = () => writeFile(join(data, PEER_COMPUTER_SETTINGS_FILE), JSON.stringify(config));
   await grant();
   const server = createServer(
     (request, response) =>
@@ -842,13 +844,13 @@ test("bridge signs against the receiving node and expires the pin after key chan
       a.key,
     );
   assert.equal((await menu()).length, 1);
-  const invoke = () =>
+  const invoke = (path = join(source, "fixture.txt")) =>
     handlePeerComputerBridgeRequest(
       {
         hostId: "remote-peer:record-b",
         operation: "files",
         fileAction: "read",
-        path: join(source, "fixture.txt"),
+        path,
         encoding: "utf8",
       },
       manager,
@@ -859,6 +861,8 @@ test("bridge signs against the receiving node and expires the pin after key chan
   const result = await invoke();
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.ok && (result.value as { text: string }).text, "中文");
+  const denied = await invoke(join(data, PEER_COMPUTER_SETTINGS_FILE));
+  assert.equal(!denied.ok && denied.error.code, "policyDenied");
   const oversized = await handlePeerComputerBridgeRequest(
     {
       hostId: "remote-peer:record-b",
@@ -995,8 +999,10 @@ test(
   { timeout: 5000 },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), "peer-grant-"));
+    const data = join(dir, "web");
+    await mkdir(data);
     const service = new PeerComputerService(
-      dir,
+      data,
       undefined,
       () => "target",
       () => undefined,

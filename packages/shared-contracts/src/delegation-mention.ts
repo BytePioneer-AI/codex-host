@@ -793,7 +793,15 @@ export function restoreDelegationMentionCarriersForEdit(text: string): string | 
  * Replace each carrier link with its readable `@Label` form. Returns the
  * mentioned targets in first-seen order, without duplicates.
  */
-export function stripDelegationMentions(text: string): DelegationMentionRewrite {
+export function stripDelegationMentions(
+  text: string,
+  prior: readonly DelegationMention[] = [],
+): DelegationMentionRewrite {
+  const computerLabels = new Map<string, string>();
+  for (const mention of prior) {
+    if (mention.computerUse && mention.hostId) computerLabels.set(mention.hostId, mention.label);
+  }
+  const usedLabels = new Set(computerLabels.values());
   const mentions: DelegationMention[] = [];
   const seen = new Set<string>();
   const rewritten = text.replace(
@@ -823,12 +831,24 @@ export function stripDelegationMentions(text: string): DelegationMentionRewrite 
           return fullMatch;
         }
         if (!DELEGATION_HOST_ID_PATTERN.test(hostId) || hostId === "local") return fullMatch;
+        let display = computerLabels.get(hostId);
+        if (!display) {
+          const base = sanitizeDelegationMentionLabel(trimmed);
+          display = base;
+          if (usedLabels.has(display)) {
+            display = `${base} · ${hostId}`;
+            let suffix = 2;
+            while (usedLabels.has(display)) display = `${base} · ${hostId} ${suffix++}`;
+          }
+          computerLabels.set(hostId, display);
+          usedLabels.add(display);
+        }
         const key = `computer:${hostId}`;
         if (!seen.has(key)) {
           seen.add(key);
-          mentions.push({ hostId, computerUse: true, label: trimmed });
+          mentions.push({ hostId, computerUse: true, label: display });
         }
-        return `@${trimmed}`;
+        return `@${display}`;
       }
       if (roleSlug !== undefined) {
         const key = `role:${roleSlug}`;

@@ -290,7 +290,7 @@ export function rewriteDelegationMentionInput(
   const rewritten = input.map((item, index): JsonValue => {
     if (!isRecord(item) || item.type !== "text" || typeof item.text !== "string") return item;
     lastTextIndex = index;
-    const result = stripDelegationMentions(item.text);
+    const result = stripDelegationMentions(item.text, mentions);
     const actionable = filterActionableMentions(result.mentions);
     for (const mention of actionable) {
       const key = mentionKey(mention);

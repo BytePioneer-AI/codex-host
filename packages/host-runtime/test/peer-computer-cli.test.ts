@@ -234,10 +234,13 @@ it("routes stdin to the unique owner and never sends a call for ambiguous target
     const calls: string[] = [];
     let forwardedTimeout: number | undefined;
     let duplicate = false;
-    const run = () =>
+    const run = (
+      command = "call",
+      args = ["click", "--host", hostId, "--args-file", "-", "--timeout", "10"],
+    ) =>
       runComputerCli({
-        command: "call",
-        arguments: ["click", "--host", hostId, "--args-file", "-", "--timeout", "10"],
+        command,
+        arguments: args,
         environment,
         stdin: Readable.from(['{"x":12}']),
         fetchImpl: async (url, init) => {
@@ -264,6 +267,7 @@ it("routes stdin to the unique owner and never sends a call for ambiguous target
               },
             });
           }
+          if (command !== "call") return Response.json({ ok: true, value: body });
           forwardedTimeout = body.timeoutMs;
           calls.push(port);
           return Response.json({
@@ -281,6 +285,19 @@ it("routes stdin to the unique owner and never sends a call for ambiguous target
     } finally {
       save.mockRestore();
     }
+    for (const text of ["---\ntitle: x", "--help", "--data", "--recursive"]) {
+      const args = ["write", "--host", hostId, "--path", "/file", "--text", text];
+      expect(JSON.parse(await run("files", args))).toMatchObject({
+        text,
+        encoding: "utf8",
+        recursive: false,
+      });
+    }
+    const exec = await run("exec", ["--command", "--help", "--host", hostId]);
+    expect(JSON.parse(exec)).toMatchObject({ command: "--help" });
+    await expect(run("files", ["write", "--host", hostId, "--text"])).rejects.toThrow(
+      "--text needs a value",
+    );
     duplicate = true;
     await expect(run()).rejects.toThrow("Multiple local Web instances");
     expect(calls).toEqual(["4101"]);

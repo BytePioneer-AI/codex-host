@@ -207,6 +207,47 @@ test(
     }
   },
 );
+test("a broad file grant protects Web data, aliases and ancestors", async (t) => {
+  const root = await fixture(t);
+  const parent = join(root, "private");
+  const data = join(parent, "web");
+  const settings = join(data, "settings");
+  const sibling = join(root, "public");
+  await mkdir(data, { recursive: true });
+  await writeFile(settings, "private");
+  await writeFile(sibling, "public");
+  const denied = (
+    fileAction: PeerComputerRequest["fileAction"],
+    path: string,
+    args: Partial<PeerComputerRequest> = {},
+  ) =>
+    assert.rejects(
+      runFileAction(
+        { operation: "files", hopCount: 1, fileAction, path, ...args },
+        [root],
+        check,
+        undefined,
+        undefined,
+        data,
+      ),
+      { code: "policyDenied" },
+    );
+  await denied("list", data);
+  await denied("read", settings);
+  await denied("write", join(data, "new"), { text: "new" });
+  await denied("mkdir", join(data, "sub", "dir"));
+  await denied("move", sibling, { destination: join(data, "other") });
+  await denied("move", settings, { destination: join(root, "copy") });
+  await denied("move", parent, { destination: join(root, "moved") });
+  await denied("delete", parent, { recursive: true });
+  await symlink(data, join(root, "alias"), "junction");
+  await denied("read", join(root, "alias", "settings"));
+  await fs.link(settings, join(root, "linked"));
+  await denied("read", join(root, "linked"));
+  assert.equal(await readFile(settings, "utf8"), "private");
+  assert.equal(await readFile(sibling, "utf8"), "public");
+});
+
 test("bounded reads, list limit, nested mkdir, expired roots, directory deletion and missing paths", async (t) => {
   const base = await fixture(t),
     root = join(base, "active");

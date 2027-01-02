@@ -135,6 +135,19 @@ describe("delegation mention rewrite", () => {
     expect(mixedBody).toContain("For local targets, run `delegate start --harness <id>`.");
   });
 
+  it("keeps same-name computers distinct across text blocks when editing", () => {
+    const computer = (id: string, label = "PC") =>
+      formatDelegationMentionLink({ hostId: `remote-peer:${id}`, computerUse: true, label });
+    const result = rewriteDelegationMentionInput(
+      ["one", "two"].map((id) => ({ type: "text", text: computer(id) })),
+      skill,
+    );
+    const body = result?.map((item) => (item as { text: string }).text).join("\n\n");
+    expect(restoreDelegationMentionCarriersForEdit(body!)).toBe(
+      `${computer("one")}\n\n${computer("two", "PC · remote-peer:two")}`,
+    );
+  });
+
   it("turns a computer use mention into its own instruction and restores it for editing", () => {
     const computer = formatDelegationMentionLink({
       hostId: "remote-peer:peer-win",

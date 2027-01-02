@@ -20,6 +20,7 @@ import {
 } from "./peer-computer-native.ts";
 import { basename, sep, join, dirname, isAbsolute, relative, resolve } from "node:path";
 import type * as c from "@codexhost/shared-contracts";
+import { defaultWebDataDirectory } from "./data-paths.ts";
 import { PeerComputerError } from "./peer-computer-driver.ts";
 
 async function entryAt(path: string) {
@@ -62,6 +63,30 @@ function withinRoot(target: string, root: string): string | undefined {
   const base = resolve(root);
   const rel = relative(base, resolved);
   return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel) ? resolved : undefined;
+}
+
+// Writes and recursive mkdir can address paths that do not exist yet.
+async function canonicalPath(path: string) {
+  const target = resolve(path);
+  let cursor = target;
+  while (!(await entryAt(cursor)) && cursor !== dirname(cursor)) cursor = dirname(cursor);
+  return resolve(await realpath(cursor), relative(cursor, target));
+}
+
+function comparable(path: string) {
+  return process.platform === "darwin" ? path.normalize("NFD").toLowerCase() : path;
+}
+
+async function protectData(path: string, dataDirectory: string, protectAncestors = false) {
+  const targets = [resolve(path), await canonicalPath(path)].map(comparable);
+  for (const root of [dirname(defaultWebDataDirectory()), dataDirectory]) {
+    for (const data of [resolve(root), await canonicalPath(root)].map(comparable)) {
+      for (const target of targets) {
+        if (withinRoot(target, data) || (protectAncestors && withinRoot(data, target)))
+          throw new PeerComputerError("policyDenied", "CodexHost data is private");
+      }
+    }
+  }
 }
 
 export async function safeFilePath(
@@ -107,7 +132,12 @@ async function removeTree(path: string, roots: string[], check: () => Promise<vo
   }
 }
 
-async function createDirectory(path: string, roots: string[], check: () => Promise<void>) {
+async function createDirectory(
+  path: string,
+  roots: string[],
+  check: () => Promise<void>,
+  dataDirectory: string,
+) {
   if (!isAbsolute(path)) throw new PeerComputerError("policyDenied", "Absolute path required");
   const candidates = roots.filter((r) => withinRoot(path, r)).sort((a, b) => b.length - a.length);
   let root: string | undefined;
@@ -119,6 +149,7 @@ async function createDirectory(path: string, roots: string[], check: () => Promi
   }
   if (!root) throw new PeerComputerError("policyDenied", "Outside authorized roots");
   let cursor = await safeFilePath(root, [root]);
+  await protectData(path, dataDirectory);
   for (const part of relative(root, path).split(sep).filter(Boolean)) {
     cursor = await safeFilePath(join(cursor, part), [root], true);
     if (!(await entryAt(cursor))) {
@@ -133,7 +164,13 @@ async function createDirectory(path: string, roots: string[], check: () => Promi
 }
 const MAX_READ = 128 * 1024;
 const MAX_SCAN = 8 * 1024 * 1024;
-async function readRange(path: string, request: c.PeerComputerRequest, check: () => Promise<void>) {
+async function readRange(
+  path: string,
+  request: c.PeerComputerRequest,
+  check: () => Promise<void>,
+  roots: string[],
+  dataDirectory: string,
+) {
   const limit = Math.min(request.maxBytes ?? MAX_READ, MAX_READ);
   const encoding = request.encoding ?? "base64";
   const start = request.lineStart ?? 1,
@@ -144,12 +181,24 @@ async function readRange(path: string, request: c.PeerComputerRequest, check: ()
     throw new PeerComputerError("fileFailed", "Expected a regular file");
   const file = await open(path, "r");
   try {
+    await safeFilePath(path, roots);
+    await protectData(path, dataDirectory);
+    const opened = await file.stat({ bigint: true });
+    const current = await lstat(path, { bigint: true });
+    if (
+      !opened.isFile() ||
+      !current.isFile() ||
+      opened.nlink !== 1n ||
+      opened.dev !== current.dev ||
+      opened.ino !== current.ino
+    )
+      throw new PeerComputerError("policyDenied", "File changed or has multiple links");
     const buffer = Buffer.alloc(limit + 1);
     const chunk = Buffer.alloc(16384);
     let scanned = 0,
       line = 1,
       used = 0;
-    const size = (await file.stat()).size;
+    const size = Number(opened.size);
     while (scanned < size && scanned < MAX_SCAN && line <= end && used <= limit) {
       await check();
       const { bytesRead } = await file.read(
@@ -322,15 +371,17 @@ export async function runFileAction(
   check: () => Promise<void>,
   launcher?: string,
   signal?: AbortSignal,
+  dataDirectory = defaultWebDataDirectory(),
 ): Promise<c.JsonValue> {
   const path = request.path;
   if (!path) throw new PeerComputerError("invalidRequest", "path is required for files");
   const action = request.fileAction;
   if (!action) throw new PeerComputerError("invalidRequest", "fileAction is required for files");
-  if (action === "mkdir") return createDirectory(path, roots, check);
+  if (action === "mkdir") return createDirectory(path, roots, check, dataDirectory);
   const target = await safeFilePath(path, roots, action === "write");
   await check();
-  if (action === "read") return readRange(target, request, check);
+  await protectData(target, dataDirectory, action === "move" || action === "delete");
+  if (action === "read") return readRange(target, request, check, roots, dataDirectory);
   if (action === "list") {
     const entries: c.JsonObject[] = [];
     for await (const entry of await opendir(target)) {
@@ -350,6 +401,7 @@ export async function runFileAction(
     if (!request.destination)
       throw new PeerComputerError("invalidRequest", "destination is required for move");
     const destination = await safeFilePath(request.destination, roots, true);
+    await protectData(destination, dataDirectory, true);
     await protectRoot(target, roots);
     if (await entryAt(destination))
       throw new PeerComputerError("policyDenied", "Destination already exists");

@@ -281,7 +281,14 @@ export class PeerComputerService {
           this.launcher,
         );
       } else if (request.operation === "files") {
-        value = await runFileAction(request, grant.allowedRoots, check, this.launcher, combined);
+        value = await runFileAction(
+          request,
+          grant.allowedRoots,
+          check,
+          this.launcher,
+          combined,
+          this.directory,
+        );
       } else if (request.operation === "tools") {
         const tools = await this.#driver.listTools(
           grant.driverPath,

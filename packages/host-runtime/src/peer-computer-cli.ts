@@ -330,7 +330,15 @@ export async function runComputerCli(input: {
   fetchImpl?: typeof fetch;
 }): Promise<string> {
   const { command, environment } = input;
-  const args = input.arguments;
+  // Consume free-form values before scanning for options, even for literal "--help".
+  const args = [...input.arguments];
+  const option = command === "files" ? "--text" : command === "exec" ? "--command" : undefined;
+  const index = option ? args.indexOf(option) : -1;
+  const literal = index < 0 ? undefined : args[index + 1];
+  if (index >= 0) {
+    if (literal === undefined) throw invalid(`${option} needs a value`);
+    args.splice(index, 2);
+  }
   if (!command || command === "--help" || command === "help" || args.includes("--help")) {
     return COMPUTER_CLI_HELP;
   }
@@ -449,7 +457,7 @@ export async function runComputerCli(input: {
     ...(tool ? { tool, arguments: await readArgs(args, input.stdin) } : {}),
     ...(command === "exec"
       ? {
-          command: flag(args, "--command"),
+          command: literal,
           cwd: flag(args, "--cwd"),
           shell: flag(args, "--shell") as PeerComputerBridgeRequest["shell"],
         }
@@ -460,7 +468,7 @@ export async function runComputerCli(input: {
           path: flag(args, "--path"),
           destination: flag(args, "--destination"),
           data: flag(args, "--data"),
-          text: flag(args, "--text"),
+          text: literal,
           encoding: (flag(args, "--encoding") ??
             (fileAction === "read" || fileAction === "write"
               ? args.includes("--data")

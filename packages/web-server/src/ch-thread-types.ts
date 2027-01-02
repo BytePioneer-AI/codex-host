@@ -40,6 +40,9 @@ export interface ChThread {
   createdAt: number;
   updatedAt: number;
   recencyAt?: number | null | undefined;
+  /** Latest known Turn boundaries in Unix seconds, independently optional on catalog rows. */
+  codexhostLastStartedAt?: number;
+  codexhostLastCompletedAt?: number;
   status: { type: string; activeFlags?: readonly string[] };
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";

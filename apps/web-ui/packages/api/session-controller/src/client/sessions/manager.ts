@@ -1135,7 +1135,7 @@ export class SessionManager {
    * Session, so each key lands under higher-seq-wins against that Session's
    * baselines and frames. A `cached` block was viewed from the persisted
    * checkpoint by a header-only listing: its watermark is not comparable with
-   * this connection's seqs, so it only fills keys no sequenced row holds.
+   * this connection's seqs. It only fills missing keys or advances known Turn times.
    */
   private applyListBlock(sessionId: SessionId, block: SessionProjectionHints): void {
     const store = this.projectionStore(sessionId);
@@ -1297,7 +1297,12 @@ export class SessionManager {
         ...summary,
         // Cached list hints can precede a history opening or control update.
         blank: this.effectiveBlank(summary) && metadata?.blank !== false,
-        updatedAt: Math.max(summary.updatedAt, metadata?.lastPromptAt ?? 0),
+        // Legacy list updates can reflect a rename or streaming progress. Only use
+        // that clock until the Host supplies an actual Turn boundary.
+        updatedAt:
+          metadata?.lastStartedAt !== undefined || metadata?.lastCompletedAt !== undefined
+            ? Math.max(metadata.lastStartedAt ?? 0, metadata.lastCompletedAt ?? 0)
+            : Math.max(summary.updatedAt, metadata?.lastPromptAt ?? 0),
         ...(typeof title === "string" && title !== "" ? { title } : {}),
         ...(projectionValues === undefined ? {} : { projectionValues }),
       };

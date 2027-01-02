@@ -26,6 +26,7 @@ import {
   type ThreadListEntry,
 } from "./external-thread-list.js";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import type { CatalogTurnTimes } from "./catalog-turn-times.js";
 import {
   isShadowedOfficialThread,
   type OfficialImportTimes,
@@ -81,6 +82,7 @@ interface ExternalCatalog {
 }
 
 export interface ThreadCatalogInput {
+  turnTimes?: CatalogTurnTimes;
   includeArchived?: boolean;
   officialCursor?: ThreadCatalogReadResult["officialCursor"];
   /** Read native pages ahead until one holds a Thread of this folder. */
@@ -312,7 +314,11 @@ export async function readThreadCatalog(
       .sort((left, right) => compareThreadListEntries(left.entry, right.entry, "desc"));
     const result: ThreadCatalogReadResult = {
       officialCursor,
-      threads: rows.map(({ entry }) => ({ ...entry.thread, turns: [] })),
+      threads: rows.map(({ entry, ownership }) => ({
+        ...entry.thread,
+        ...input.turnTimes?.get(ownership.threadId),
+        turns: [],
+      })),
       ownership: rows.map((row) => row.ownership),
       archivedThreadIds: [
         ...new Set([

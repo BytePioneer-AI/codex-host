@@ -72,6 +72,15 @@ it("keeps the optional archive fields through the generated wire codecs", () => 
     archivedSessionIds: [archived],
   });
   expect(response.create().parse({ items: [] })).toEqual({ items: [] });
+  const sessionListMetadata = {
+    blank: false,
+    lastPromptAt: 1000,
+    lastStartedAt: 1000,
+    lastCompletedAt: 2000,
+  };
+  const projections = { kind: "cached", asOfSeq: 0, values: { sessionListMetadata } };
+  const value = { items: [{ ...row(ordinary), projections }] };
+  expect(response.create().parse(value)).toEqual(value);
   expect(response.create().parse({ items: [], nextCursor: "native-next" })).toEqual({
     items: [],
     nextCursor: "native-next",
@@ -1310,6 +1319,60 @@ it("preserves sidebar identity and tree display projections as cached across rec
 
     nextList.resolve(paged([row(sessionId)]));
     await vi.waitFor(() => expect(manager.getListSnapshot().state).toBe("idle"));
+  } finally {
+    await manager.dispose();
+  }
+});
+
+it("merges turn times across cached lists, sequenced history and reconnect without lifting running rows", async () => {
+  const { manager, list } = fixture();
+  const started = Date.parse("2026-12-31T17:44:56Z");
+  const ended = Date.parse("2026-12-31T18:03:36Z");
+  const initial = { blank: false, lastPromptAt: started, lastStartedAt: started };
+  const cached = (updatedAt: number, times: { lastCompletedAt?: number }) => ({
+    ...row(ordinary),
+    updatedAt,
+    projections: {
+      kind: "cached" as const,
+      asOfSeq: 0,
+      values: { sessionListMetadata: { ...initial, ...times } },
+    },
+  });
+  const current = () => manager.getListSnapshot().items[0]!;
+  const metadata = () => current().projectionValues?.sessionListMetadata;
+  list.mockResolvedValue(ok([cached(started, {})]));
+  try {
+    await manager.refreshList();
+    manager.handleSessionAdded({ ...cached(started + 1000, {}), running: true });
+    expect(current().updatedAt).toBe(started);
+    manager.handleControlFrame({
+      type: "baseline",
+      value: {
+        projections: {
+          [ordinary]: {
+            asOfSeq: 5,
+            values: { sessionListMetadata: { ...initial, projectPath: "/project" } },
+          },
+        },
+      },
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+    manager.handleSessionAdded(cached(ended, { lastCompletedAt: ended }));
+    expect(current().updatedAt).toBe(ended);
+    expect(metadata()).toMatchObject({ lastCompletedAt: ended, projectPath: "/project" });
+    const next = ended + 3000;
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId: ordinary,
+      key: "sessionListMetadata",
+      value: { ...initial, lastStartedAt: next },
+      seq: 6,
+    });
+    expect(current().updatedAt).toBe(next);
+    expect(metadata()).toMatchObject({ lastStartedAt: next, lastCompletedAt: ended });
+    manager.handleConnected();
+    await manager.refreshList();
+    expect(current().updatedAt).toBe(next);
+    expect(metadata()).toMatchObject({ lastStartedAt: next, lastCompletedAt: ended });
   } finally {
     await manager.dispose();
   }

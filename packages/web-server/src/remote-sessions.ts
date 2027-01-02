@@ -53,7 +53,7 @@ import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-i
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
-import { threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
+import { threadListMeta, threadRecencyMs, threadSidebar } from "./ch-thread-time.ts";
 import { findInRemoteSession, searchRemoteSessions } from "./session-find-in.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
@@ -1574,6 +1574,7 @@ export class RemoteSessions {
               }
             for (const [id, entry] of found) {
               const previous = this.entries.get(id);
+              threadSidebar.syncActivity(entry.row, previous?.row, previous?.view);
               const changed =
                 !previous ||
                 !previous.online ||
@@ -3186,7 +3187,7 @@ export class RemoteSessions {
         current.fullReadAt = snapshot.fullReadAt;
         current.online = true;
         delete current.historyError;
-        current.row = snapshot.result.thread;
+        current.row = threadSidebar.syncActivity(snapshot.result.thread, current.row);
         current.controls = mergeRemoteControls(
           current.controls,
           parseRemoteControls(snapshot),
@@ -3216,7 +3217,8 @@ export class RemoteSessions {
           current.viewHarnessId = harnessId;
           current.view.update(row);
         }
-        current.row = { ...snapshot.result.thread, turns: current.view.thread.turns };
+        current.row.turns = current.view.thread.turns;
+        threadSidebar.syncActivity(current.row, undefined, current.view);
         for (const [key, value] of Object.entries(this.summary(id, current).projections.values))
           if (
             [
@@ -3445,13 +3447,13 @@ export class RemoteSessions {
             history.log.projections.remoteHistoryError != null;
           delete current.historyError;
           this.peerHistoryRecovery.cancel(id);
+          current.view = history;
           if (snapshot) {
             current.row = peerThreadRow({ ...snapshot.thread, turns: [] }, current);
             current.peerDetailRevision = ++this.peerDetailRevision;
             if (current.row.roleSnapshot) current.peerRoleRevision = current.peerDetailRevision;
             if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
           }
-          current.view = history;
           if (!this.viewCreatedAt.has(history)) this.viewCreatedAt.set(history, Date.now());
           if (hadHistoryError) {
             history.log.setProjection("remoteHistoryError", null);

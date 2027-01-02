@@ -109,6 +109,7 @@ import { HarnessProbeCache } from "./harness-probe-cache.js";
 import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
+import { CatalogTurnTimes } from "./catalog-turn-times.js";
 import {
   delegatedThreadActiveFlags,
   overlayDelegatedOfficialRows,
@@ -1443,6 +1444,7 @@ export class AppServerHost {
   readonly #threadPins: ThreadPins;
   readonly #threadTree: ThreadTree;
   readonly #treeWatch: ThreadTreeWatch;
+  readonly #catalogTurnTimes = new CatalogTurnTimes();
   readonly #officialThreadListRemainderCache = new OfficialThreadListRemainderCache();
   readonly #officialStateDbProbe: OfficialStateDbProbe;
   #sectionOperations: Promise<unknown> = Promise.resolve();
@@ -1691,6 +1693,7 @@ export class AppServerHost {
     });
     this.#writer = new OrderedWriter(this.#options.desktopOutput, (value) => {
       this.#noteDesktopReply(value);
+      this.#catalogTurnTimes.observe(value);
       this.#client.observeDesktopMessage(value);
       this.#treeWatch?.observe(value);
       return this.#takeConsoleReply(value);
@@ -3532,6 +3535,7 @@ export class AppServerHost {
    * read about it. Its delegated children then stand at the top of the tree.
    */
   async #forgetDeletedThread(threadId: string): Promise<void> {
+    this.#catalogTurnTimes.forget(threadId);
     this.#announcedOfficialThreadIds.delete(threadId);
     this.#roleCompactions.delete(threadId);
     await this.#officialRuntimeScope.owner.roleReplay?.forget(threadId);
@@ -3702,7 +3706,10 @@ export class AppServerHost {
       return handleHostExtensionRequest(this.hostExtensions, method, input);
     if (isProductTelemetryMethod(method))
       return handleProductTelemetryClientRequest(this.#options.productTelemetry, method, input);
-    return this.#client.handleClientRequest(method, input, options);
+    const reply = this.#client.handleClientRequest(method, input, options);
+    if (method === "thread/read" && isRecord(input) && input.includeTurns === false)
+      return reply.then((value) => this.#catalogTurnTimes.projectRead(value));
+    return reply;
   }
 
   /** Absolute, bounded state; capture fields and delivery cursor without yielding.
@@ -4982,6 +4989,7 @@ export class AppServerHost {
     value: JsonValue;
   }): Promise<void> {
     for (const listener of this.#nativeSettingsNotifications) listener(input.value);
+    this.#catalogTurnTimes.observe(input.value);
     this.#treeWatch.observe(input.value, true);
     if (
       isRecord(input.value) &&
@@ -7793,6 +7801,7 @@ export class AppServerHost {
       const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
       const sidebar = await this.#readListSidebarContext();
       const result = await readThreadCatalog({
+        turnTimes: this.#catalogTurnTimes,
         includeArchived: parsed.data.includeArchived ?? false,
         ...(parsed.data.officialCursor ? { officialCursor: parsed.data.officialCursor } : {}),
         ...(parsed.data.scope ? { scope: parsed.data.scope } : {}),

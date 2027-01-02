@@ -28,6 +28,8 @@ const MESSAGE_TYPES = new Set(["user/message", "assistant/message"]);
 const sessionListMetadataSchema: z.ZodType<SessionListMetadata> = z.object({
   blank: z.boolean(),
   lastPromptAt: z.number().nullable(),
+  lastStartedAt: z.number().nonnegative().optional(),
+  lastCompletedAt: z.number().nonnegative().optional(),
   showInSidebar: z.boolean().optional(),
   projectless: z.boolean().optional(),
   projectPath: z.string().nullable().optional(),

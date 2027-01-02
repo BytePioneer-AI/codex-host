@@ -1,7 +1,8 @@
 /** Pure identity, schema, and row-normalization helpers extracted from `remote-sessions.ts`. */
 import { z } from "zod";
 import { remotePeerColorSchema, threadRoleSnapshotSchema } from "@codexhost/shared-contracts";
-import type { ChThread } from "./ch-thread-view.ts";
+import type { ChThread, ChThreadView } from "./ch-thread-view.ts";
+import { threadSidebar } from "./ch-thread-time.ts";
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { remoteThreadRowSchema as rowSchema } from "./remote-session-history.ts";
 import { RpcError } from "./transport.ts";
@@ -145,6 +146,7 @@ export function peerThreadRow(
   row: ChThread,
   previous?: {
     readonly row: ChThread;
+    readonly view?: ChThreadView;
     readonly peerRoleRevision?: number;
     readonly peerDetailRevision?: number;
   },
@@ -159,13 +161,17 @@ export function peerThreadRow(
       : parsed.success
         ? parsed.data
         : confirmedRole;
-  return {
-    ...thread,
-    turns: [],
-    status:
-      previous && (previous.peerDetailRevision ?? 0) > catalogRevision
-        ? previous.row.status
-        : thread.status,
-    ...(role === undefined ? {} : { roleSnapshot: role }),
-  };
+  return threadSidebar.syncActivity(
+    {
+      ...thread,
+      turns: [],
+      status:
+        previous && (previous.peerDetailRevision ?? 0) > catalogRevision
+          ? previous.row.status
+          : thread.status,
+      ...(role === undefined ? {} : { roleSnapshot: role }),
+    },
+    previous?.row,
+    previous?.view,
+  );
 }

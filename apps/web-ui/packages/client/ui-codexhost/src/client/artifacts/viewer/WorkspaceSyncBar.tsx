@@ -691,6 +691,7 @@ export function WorkspaceSyncBar({
 
       <Modal
         open={bindModalOpen}
+        dismissible={!busy}
         title={t("sync.bindModalTitle")}
         closeLabel={t("action.close")}
         onClose={() => {
@@ -729,6 +730,7 @@ export function WorkspaceSyncBar({
 
       <Modal
         open={diffModalOpen}
+        dismissible={!busy}
         title={t("sync.diffModalTitle")}
         closeLabel={t("action.close")}
         className={css.diffModal}

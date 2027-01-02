@@ -270,6 +270,7 @@ export function GroupMemberHandoffModal({
   return (
     <Modal
       open={open}
+      dismissible={!busy}
       onClose={busy ? () => {} : onClose}
       closeLabel={t("close")}
       title={member ? t("member.handoffTitle", { name: member.displayName }) : ""}

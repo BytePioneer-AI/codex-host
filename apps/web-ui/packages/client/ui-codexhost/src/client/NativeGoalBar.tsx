@@ -133,6 +133,7 @@ function GoalControls({ goal, error, offline, running, runGoal, t }: GoalProps) 
       </div>
       <Modal
         open={dialog !== null}
+        dismissible={!busy}
         onClose={() => {
           if (!busy) setDialog(null);
         }}

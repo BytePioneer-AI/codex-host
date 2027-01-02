@@ -509,6 +509,7 @@ export function GroupOverlays({
 
       <Modal
         open={renameRoom !== undefined}
+        dismissible={!renaming}
         onClose={() => {
           if (!renaming) groupStore.closeRenameModal();
         }}
@@ -567,6 +568,7 @@ export function GroupOverlays({
 
       <Modal
         open={activeDeleteRoom !== undefined}
+        dismissible={!deleting}
         onClose={() => {
           if (!deleting) groupStore.closeDeleteModal();
         }}

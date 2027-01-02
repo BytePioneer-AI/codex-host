@@ -217,6 +217,7 @@ export function InstallWebExtensionDialog({
   return (
     <Modal
       open={open}
+      dismissible={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}

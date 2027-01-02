@@ -982,6 +982,7 @@ export function SchedulesPage({
 
       <Modal
         open={deleteTarget !== null}
+        dismissible={!deleting}
         onClose={() => {
           if (!deleting) setDeleteTarget(null);
         }}

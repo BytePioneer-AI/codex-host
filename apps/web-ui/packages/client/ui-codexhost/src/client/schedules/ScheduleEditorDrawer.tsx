@@ -34,6 +34,8 @@ import {
   Input,
   RoleAvatar,
   RoleBadgeGlyph,
+  SHEET_EXIT_MS,
+  SHEET_REDUCED_FADE_MS,
   SegmentedControl,
   Switch,
   Textarea,
@@ -322,7 +324,12 @@ function buildTriggerFromDraft(
 
 export function ScheduleEditorDrawer(props: ScheduleEditorDrawerProps): ReactNode {
   const open = props.request !== null;
-  const { mounted, leaving } = usePresenceExit(open, DRAWER_EXIT_MS);
+  const isMobile = useIsMobileViewport();
+  const { mounted, leaving } = usePresenceExit(
+    open,
+    isMobile ? SHEET_EXIT_MS : DRAWER_EXIT_MS,
+    isMobile ? { reducedMotionExitMs: SHEET_REDUCED_FADE_MS } : undefined,
+  );
   const lastRequestRef = useRef<ScheduleEditorRequest | null>(props.request);
   if (props.request !== null) {
     lastRequestRef.current = props.request;
@@ -1394,12 +1401,15 @@ function ScheduleEditorDrawerContent({
       <>
         <BottomSheet
           open={open}
-          onClose={onClose}
+          dismissible={!saving}
+          onClose={() => {
+            if (!saving) onClose();
+          }}
           title={isEdit ? t("editor.editTitle") : t("editor.createTitle")}
           dataSheet="schedule-editor"
           header={
             <div className={css.sheetHeader}>
-              <h2 className={css.title}>
+              <h2 className={css.title} tabIndex={-1} data-modal-autofocus="">
                 {isEdit ? t("editor.editTitle") : t("editor.createTitle")}
               </h2>
             </div>

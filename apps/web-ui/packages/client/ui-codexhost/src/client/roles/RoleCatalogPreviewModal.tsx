@@ -72,6 +72,7 @@ export function RoleCatalogPreviewModal({
   return (
     <Modal
       open={entry !== null}
+      dismissible={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}

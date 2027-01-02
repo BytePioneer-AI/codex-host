@@ -764,6 +764,7 @@ export function AddPeerModal({
   return (
     <Modal
       open
+      dismissible={!modalBusy}
       onClose={() => {
         if (!modalBusy) closeAndClearSecrets();
       }}
@@ -1286,6 +1287,7 @@ export function EditLocalComputerModal({
   return (
     <Modal
       open
+      dismissible={!saving}
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -1365,6 +1367,7 @@ export function RemovePeerModal({
   return (
     <Modal
       open
+      dismissible={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}

@@ -3,7 +3,7 @@
  * plugin when local `gh` is logged in, the user hasn't saved a preference ("ask"), and the target
  * repository isn't already starred.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { StarIcon } from "@solar-icons/react/linear";
 import {
   Button,
@@ -34,13 +34,36 @@ export function ExtensionInstallStarModal({ t, target, onClose, onChoose }: Prop
   const [remember, setRemember] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Parent builds a fresh object every render. Remember whether the prompt was
+  // open and which repository it showed, and reset only on closed -> open or
+  // when that identity changes while open. A re-render during setAutoStar must
+  // not clear `saving`, but closing and reopening the same repository must.
+  const promptRepository = target?.repository;
+  const promptDisplayName = target?.displayName;
+  const promptOpen = target !== null;
+  const promptSessionRef = useRef<{
+    open: boolean;
+    repository: string | undefined;
+    displayName: string | undefined;
+  }>({ open: false, repository: undefined, displayName: undefined });
 
-  useEffect(() => {
-    if (!target) return;
+  useLayoutEffect(() => {
+    const previous = promptSessionRef.current;
+    const opened = promptOpen && !previous.open;
+    const identityChanged =
+      promptOpen &&
+      previous.open &&
+      (previous.repository !== promptRepository || previous.displayName !== promptDisplayName);
+    promptSessionRef.current = {
+      open: promptOpen,
+      repository: promptRepository,
+      displayName: promptDisplayName,
+    };
+    if (!opened && !identityChanged) return;
     setRemember(false);
     setSaving(false);
     setError(null);
-  }, [target]);
+  }, [promptOpen, promptRepository, promptDisplayName]);
 
   const handleSelect = async (star: boolean): Promise<void> => {
     if (saving || !target) return;
@@ -57,6 +80,7 @@ export function ExtensionInstallStarModal({ t, target, onClose, onChoose }: Prop
   return (
     <Modal
       open={target !== null}
+      dismissible={!saving}
       onClose={() => {
         if (!saving) onClose();
       }}

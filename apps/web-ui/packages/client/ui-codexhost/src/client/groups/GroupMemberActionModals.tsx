@@ -108,6 +108,7 @@ export function GroupMemberActionModals({
     <>
       <Modal
         open={removingMember !== null}
+        dismissible={!removingBusy}
         onClose={() => {
           if (!removingBusy) {
             setRemoveError(null);
@@ -151,6 +152,7 @@ export function GroupMemberActionModals({
 
       <Modal
         open={resetAllOpen}
+        dismissible={!resetAllBusy}
         onClose={() => {
           if (!resetAllBusy) {
             setResetAllError(null);

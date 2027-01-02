@@ -550,6 +550,9 @@
     width: 100%;
     max-width: 100%;
     max-height: min(84dvh, 100%);
+    background: var(--dsw-specific-sidebar-fill);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .searchBar {

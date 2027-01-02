@@ -263,6 +263,8 @@ export function ShortcutReference({
     <>
       <Modal
         open={open}
+        dismissible={!busy && resetRevision === null && target === null}
+        maskDismissible={!busy}
         onClose={closeReference}
         title={t("title")}
         headless
@@ -427,6 +429,7 @@ export function ShortcutReference({
       </Modal>
       <Modal
         open={open && resetRevision !== null}
+        dismissible={!busy}
         title={t("reset-title")}
         description={t("reset-description")}
         closeLabel={t("close-confirmation")}

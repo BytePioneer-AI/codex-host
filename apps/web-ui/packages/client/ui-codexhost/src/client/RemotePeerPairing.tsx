@@ -1140,6 +1140,7 @@ export function SyncMeshModal({
   return (
     <Modal
       open
+      dismissible={!syncing}
       onClose={() => {
         if (!syncing) onClose();
       }}

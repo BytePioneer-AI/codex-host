@@ -1552,6 +1552,7 @@ function GroupEditorModalContent({
     <Modal
       open={open}
       headless
+      dismissible={!submitting}
       onClose={() => {
         if (!submitting) onClose();
       }}

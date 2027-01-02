@@ -740,7 +740,14 @@ export function RemoteWorkspaceDialog({
     : t("createWorkspace.sourceFolder");
 
   return (
-    <Modal open={state.open} onClose={close} title={modalTitle} headless className={css.dialog}>
+    <Modal
+      open={state.open}
+      dismissible={!submitting}
+      onClose={close}
+      title={modalTitle}
+      headless
+      className={css.dialog}
+    >
       <div className={css.header}>
         <h2 className={css.title}>{modalTitle}</h2>
         <button

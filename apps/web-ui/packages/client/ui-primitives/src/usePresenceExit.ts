@@ -19,16 +19,30 @@ export interface PresenceExitState {
   leaving: boolean;
 }
 
-function shouldSkipExit(exitMs: number): boolean {
-  if (exitMs <= 0) return true;
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+export interface PresenceExitOptions {
+  /** Keep mounted for a short opacity fade even under `prefers-reduced-motion: reduce`. */
+  readonly reducedMotionExitMs?: number;
 }
 
-export function usePresenceExit(open: boolean, exitMs: number): PresenceExitState {
+function resolveExitMs(exitMs: number, options?: PresenceExitOptions): number {
+  if (exitMs <= 0) return 0;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return 0;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const reduced = options?.reducedMotionExitMs ?? 0;
+    return reduced > 0 ? reduced : 0;
+  }
+  return exitMs;
+}
+
+export function usePresenceExit(
+  open: boolean,
+  exitMs: number,
+  options?: PresenceExitOptions,
+): PresenceExitState {
   const [mounted, setMounted] = useState(open);
   const [leaving, setLeaving] = useState(false);
   const [prevOpen, setPrevOpen] = useState(open);
+  const effectiveExitMs = resolveExitMs(exitMs, options);
 
   if (open !== prevOpen) {
     setPrevOpen(open);
@@ -36,7 +50,7 @@ export function usePresenceExit(open: boolean, exitMs: number): PresenceExitStat
       setMounted(true);
       setLeaving(false);
     } else if (mounted) {
-      if (shouldSkipExit(exitMs)) {
+      if (effectiveExitMs <= 0) {
         setMounted(false);
         setLeaving(false);
       } else {
@@ -47,14 +61,19 @@ export function usePresenceExit(open: boolean, exitMs: number): PresenceExitStat
 
   useEffect(() => {
     if (!leaving) return;
+    if (effectiveExitMs <= 0) {
+      setMounted(false);
+      setLeaving(false);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setMounted(false);
       setLeaving(false);
-    }, exitMs);
+    }, effectiveExitMs);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [leaving, exitMs]);
+  }, [leaving, effectiveExitMs]);
 
   return { mounted, leaving };
 }

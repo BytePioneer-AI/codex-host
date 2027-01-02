@@ -2680,6 +2680,7 @@ export function WebExtensionsSection({
 
       <Modal
         open={recoverOpen}
+        dismissible={!recovering}
         onClose={() => {
           if (!recovering) setRecoverOpen(false);
         }}

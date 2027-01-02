@@ -65,6 +65,7 @@ export function MoveSectionForm({
     <Modal
       phoneSidebar
       open
+      dismissible={!active}
       title={t("menu.moveToSection")}
       closeLabel={t("close")}
       onClose={close}

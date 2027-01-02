@@ -170,6 +170,7 @@ function ArchiveConfirmForm({
     <Modal
       phoneSidebar
       open
+      dismissible={!archiving}
       onClose={close}
       closeLabel={t("close")}
       title={t("archive.confirm.title")}

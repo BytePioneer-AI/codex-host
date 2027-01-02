@@ -59,7 +59,9 @@ export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
 export { BottomSheet } from "./BottomSheet.tsx";
 export type { BottomSheetProps } from "./BottomSheet.tsx";
+export { SHEET_EXIT_MS, SHEET_REDUCED_FADE_MS } from "./sheet-gesture.ts";
 export { Modal } from "./Modal.tsx";
+export type { ModalProps } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";
 export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
 export { Tooltip } from "./Tooltip.tsx";
@@ -512,7 +514,7 @@ export { useAnchoredPosition } from "./useAnchoredPosition.ts";
 export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
 export { usePresenceExit } from "./usePresenceExit.ts";
-export type { PresenceExitState } from "./usePresenceExit.ts";
+export type { PresenceExitOptions, PresenceExitState } from "./usePresenceExit.ts";
 export { observeCapsLockComposition, bindCapsLockTextarea } from "./caps-lock-composition.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
@@ -618,3 +620,4 @@ export {
   layoutMotionFor,
   replaceMotionLease,
 } from "./layout-motion-gate.ts";
+export { projectMomentum, rubberBand, rubberBandClamp } from "./gesture-physics.ts";

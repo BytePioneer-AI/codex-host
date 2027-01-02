@@ -228,11 +228,54 @@
   }
 }
 
+.handleZone {
+  display: none;
+}
+
+.headlessBody {
+  display: contents;
+}
+
+.headlessBody[data-sheet="true"] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
 @media (max-width: 640px) {
   .root {
     align-items: flex-end;
     padding: max(16px, env(safe-area-inset-top, 16px)) 8px
       max(8px, env(safe-area-inset-bottom, 8px));
+  }
+
+  .root[data-sheet-motion="true"] {
+    bottom: var(--dsh-sheet-keyboard-inset, 0px);
+    overflow: hidden;
+    /* Clip the skirt without creating a scroll container that focus can move. */
+    overflow: clip;
+  }
+
+  .root[data-sheet-motion="true"][data-keyboard-open="true"] {
+    padding-bottom: 8px;
+  }
+
+  .root[data-sheet-motion="true"][data-keyboard-open="true"] .dialog {
+    max-height: calc(100% - 16px);
+  }
+
+  .root[data-sheet-motion="true"] .mask {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .root[data-sheet-motion="true"] .mask::after,
+  .root[data-sheet-motion="true"][data-leaving="true"] .mask::after {
+    animation: none;
   }
 
   .dialog {
@@ -252,8 +295,58 @@
     animation: modalCardExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
   }
 
+  .root[data-sheet-motion="true"] .dialog,
+  .root[data-sheet-motion="true"][data-leaving="true"] .dialog {
+    max-height: min(86dvh, calc(100% - 16px));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    animation: none;
+  }
+
+  .handleZone {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px 0 6px;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (pointer: coarse) {
+    .handleZone {
+      min-height: 44px;
+      padding: 10px 0;
+    }
+  }
+
+  .handleZone:active {
+    cursor: grabbing;
+  }
+
+  .handleZone[data-dismissible="false"] {
+    cursor: default;
+  }
+
+  .handleBar {
+    width: 36px;
+    height: 4px;
+    border-radius: var(--dsw-radius-pill);
+    background: var(--dsw-alias-border-l3);
+  }
+
+  .handleZone[data-dismissible="false"] .handleBar {
+    opacity: 0.35;
+  }
+
   .header {
     padding: 18px 12px 4px 20px;
+  }
+
+  .handleZone + .header {
+    padding-top: 6px;
   }
 
   .title {
@@ -271,6 +364,10 @@
 
   .content {
     padding: 4px 0;
+  }
+
+  .content:last-child {
+    padding-bottom: 16px;
   }
 
   .description {
@@ -292,7 +389,7 @@
   .footer {
     flex-direction: column-reverse;
     align-items: stretch;
-    padding: 16px 20px max(16px, env(safe-area-inset-bottom, 0px));
+    padding: 16px 20px;
     gap: 8px;
   }
 

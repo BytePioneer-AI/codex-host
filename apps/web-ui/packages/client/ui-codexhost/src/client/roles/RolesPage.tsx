@@ -983,6 +983,7 @@ export function RolesPage({
 
       <Modal
         open={deleteTarget !== null}
+        dismissible={!deleting}
         onClose={() => {
           if (!deleting) setDeleteTarget(null);
         }}

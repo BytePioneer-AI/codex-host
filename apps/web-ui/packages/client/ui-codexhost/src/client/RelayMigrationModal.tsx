@@ -272,6 +272,7 @@ export function RelayMigrationModal({
   return (
     <Modal
       open={open}
+      dismissible={phase !== "running"}
       onClose={() => {
         if (phase !== "running") onClose();
       }}

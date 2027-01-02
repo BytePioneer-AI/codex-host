@@ -1,7 +1,5 @@
 /* Mobile-first thumb-reachable bottom sheet overlay styled strictly with --dsw-* tokens.
- * Sheet enter/exit choreography adapted from AffectUI Dialog (Clean):
- * Copyright (c) 2026 Florian Höller (adfects), MIT License
- * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/dialog-clean.tsx
+ * Enter/exit/drag motion is driven by WAAPI springs in `useSheetMotion`.
  */
 
 .root {
@@ -9,13 +7,16 @@
   position: fixed;
   top: var(--dsh-portal-inset-top, 0px);
   right: 0;
-  bottom: 0;
+  bottom: var(--dsh-sheet-keyboard-inset, 0px);
   left: var(--dsh-portal-inset-left, 0px);
   z-index: 1000;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
+  overflow: hidden;
+  /* Clip the skirt without creating a scroll container that focus can move. */
+  overflow: clip;
 }
 
 .root[data-leaving="true"] {
@@ -26,11 +27,6 @@
   position: absolute;
   inset: 0;
   background: var(--dsw-alias-bg-mask-1);
-  animation: bottomSheetScrimEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
-}
-
-.root[data-leaving="true"] .scrim {
-  animation: bottomSheetScrimExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 .sheet {
@@ -40,18 +36,28 @@
   width: 100%;
   max-width: 540px;
   max-height: min(82vh, calc(100vh - 32px));
-  max-height: min(82dvh, calc(100dvh - max(32px, env(safe-area-inset-top, 16px))));
+  max-height: min(82dvh, calc(100% - max(32px, env(safe-area-inset-top, 16px))));
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   border-top-left-radius: var(--dsw-radius-panel);
   border-top-right-radius: var(--dsw-radius-panel);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
   box-shadow: var(--dsw-elevation-prominent);
-  animation: bottomSheetEnter var(--dsw-duration-slow) var(--dsw-ease-out) backwards;
-  will-change: transform;
+}
+
+/* Extension skirt below the bottom edge so upward rubber-band pulls never reveal a gap. */
+.sheet::after {
+  content: "";
+  position: absolute;
+  top: calc(100% - 1px);
+  left: 0;
+  right: 0;
+  height: 240px;
+  background: inherit;
+  pointer-events: none;
 }
 
 :global(body[data-ds-dark-theme]) .sheet {
@@ -62,8 +68,16 @@
   outline: none;
 }
 
-.root[data-leaving="true"] .sheet {
-  animation: bottomSheetExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+.frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
 }
 
 .handleZone {
@@ -71,22 +85,19 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px 0 6px;
+  padding: 10px 0 6px;
   touch-action: none;
   cursor: grab;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-@media (pointer: coarse) {
-  .handleZone {
-    min-height: 44px;
-    padding: 10px 0;
-  }
-}
-
 .handleZone:active {
   cursor: grabbing;
+}
+
+.handleZone[data-dismissible="false"] {
+  cursor: default;
 }
 
 .handleBar {
@@ -94,6 +105,17 @@
   height: 4px;
   border-radius: var(--dsw-radius-pill);
   background: var(--dsw-alias-border-l3);
+}
+
+.handleZone[data-dismissible="false"] .handleBar {
+  opacity: 0.35;
+}
+
+@media (pointer: coarse) {
+  .handleZone {
+    min-height: 44px;
+    padding: 10px 0;
+  }
 }
 
 .header {
@@ -112,45 +134,10 @@
   padding: 4px 16px max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px));
 }
 
-@keyframes bottomSheetScrimEnter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+.root[data-keyboard-open="true"] .sheet {
+  max-height: calc(100% - max(16px, env(safe-area-inset-top, 16px)));
 }
 
-@keyframes bottomSheetScrimExit {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes bottomSheetEnter {
-  from {
-    opacity: 0;
-    transform: translateY(28px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes bottomSheetExit {
-  to {
-    opacity: 0;
-    transform: translateY(24px);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .scrim,
-  .sheet,
-  .root[data-leaving="true"] .scrim,
-  .root[data-leaving="true"] .sheet {
-    animation: none;
-    transition: none;
-  }
+.root[data-keyboard-open="true"] .body {
+  padding-bottom: 18px;
 }

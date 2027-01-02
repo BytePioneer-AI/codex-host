@@ -112,6 +112,7 @@ function Confirm({
   return (
     <Modal
       open
+      dismissible={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}

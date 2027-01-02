@@ -116,6 +116,7 @@ function DeleteSessionForm({
       <Modal
         phoneSidebar
         open
+        dismissible={!deleting}
         onClose={close}
         closeLabel={t("close")}
         title={t("delete.session.side.title", { n: chats.length })}
@@ -165,6 +166,7 @@ function DeleteSessionForm({
     <Modal
       phoneSidebar
       open
+      dismissible={!deleting}
       onClose={close}
       closeLabel={t("close")}
       title={t(hasChildren ? "delete.session.children.title" : "delete.session.title")}

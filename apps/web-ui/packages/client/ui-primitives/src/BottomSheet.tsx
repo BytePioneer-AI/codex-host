@@ -3,25 +3,18 @@
  * - Portaled overlay with scrim click & Escape close
  * - Background scroll lock (ref-counted per document)
  * - Focus lifecycle & mobile back-button dismissal via `useModalLayer`
- * - Subtle drag-down handle to dismiss, constrained height with safe-area padding
+ * - Whole-sheet 1:1 pull-to-dismiss with momentum projection, rubber-banding,
+ *   interruptible WAAPI spring motion, and safe-area / keyboard alignment
  */
-import {
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEventHandler,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, type KeyboardEventHandler, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { usePortalContainer } from "./PortalContainer.tsx";
+import { SHEET_EXIT_MS, SHEET_REDUCED_FADE_MS } from "./sheet-gesture.ts";
 import { useModalLayer } from "./useModalLayer.ts";
 import { usePresenceExit } from "./usePresenceExit.ts";
+import { useSheetMotion } from "./useSheetMotion.ts";
 import css from "./BottomSheet.module.css";
-
-const SHEET_EXIT_MS = 140;
-const DRAG_DISMISS_THRESHOLD_PX = 64;
 
 interface ScrollLockRecord {
   count: number;
@@ -71,6 +64,8 @@ export interface BottomSheetProps {
   readonly children?: ReactNode;
   /** Show top drag handle bar (default `true`). */
   readonly showHandle?: boolean;
+  /** Allow scrim tap and pull-down gesture to dismiss (default `true`). */
+  readonly dismissible?: boolean;
   readonly className?: string | undefined;
   readonly bodyClassName?: string | undefined;
   readonly shortcutModal?: string | undefined;
@@ -85,6 +80,7 @@ export function BottomSheet({
   header,
   children,
   showHandle = true,
+  dismissible = true,
   className,
   bodyClassName,
   shortcutModal,
@@ -92,74 +88,57 @@ export function BottomSheet({
   onKeyDownCapture,
 }: BottomSheetProps): ReactNode {
   const portalContainer = usePortalContainer();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrimRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
-  const { mounted, leaving } = usePresenceExit(open, SHEET_EXIT_MS);
-  const [dragOffsetY, setDragOffsetY] = useState(0);
-  const dragStateRef = useRef<{ pointerId: number; startY: number } | null>(null);
+  const dragDismissedRef = useRef(false);
+  if (open && dragDismissedRef.current) {
+    dragDismissedRef.current = false;
+  }
+
+  const { mounted, leaving } = usePresenceExit(open, dragDismissedRef.current ? 0 : SHEET_EXIT_MS, {
+    reducedMotionExitMs: dragDismissedRef.current ? 0 : SHEET_REDUCED_FADE_MS,
+  });
 
   useModalLayer(sheetRef, open, onClose);
+  useSheetMotion({
+    enabled: true,
+    mounted,
+    open,
+    leaving,
+    dismissible,
+    rootRef,
+    sheetRef,
+    scrimRef,
+    dragDismissedRef,
+    onDismiss: onClose,
+  });
 
   useEffect(() => {
-    if (!open) {
-      dragStateRef.current = null;
-      setDragOffsetY(0);
-      return;
-    }
+    if (!open) return;
     const doc = portalContainer.ownerDocument ?? document;
     return acquireScrollLock(doc);
   }, [open, portalContainer]);
 
   if (!mounted) return null;
 
-  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (leaving || (event.pointerType === "mouse" && event.button !== 0)) return;
-    dragStateRef.current = { pointerId: event.pointerId, startY: event.clientY };
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      /* ignore synthetic pointer events in tests */
-    }
-  };
-
-  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const active = dragStateRef.current;
-    if (active === null || active.pointerId !== event.pointerId) return;
-    const dy = Math.max(0, event.clientY - active.startY);
-    setDragOffsetY(dy);
-  };
-
-  const finishDrag = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean): void => {
-    const active = dragStateRef.current;
-    if (active === null || active.pointerId !== event.pointerId) return;
-    dragStateRef.current = null;
-    try {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-    } catch {
-      /* ignore */
-    }
-    const dy = cancelled ? 0 : Math.max(0, event.clientY - active.startY);
-    setDragOffsetY(0);
-    if (!cancelled && dy >= DRAG_DISMISS_THRESHOLD_PX) {
-      onClose();
-    }
-  };
-
   return createPortal(
     <div
+      ref={rootRef}
       className={css.root}
       data-bottom-sheet-root=""
+      data-sheet-motion="true"
       data-leaving={leaving ? "true" : undefined}
       inert={leaving || undefined}
       role="presentation"
       onKeyDownCapture={leaving ? undefined : onKeyDownCapture}
     >
       <div
+        ref={scrimRef}
         className={css.scrim}
         data-bottom-sheet-scrim=""
         aria-hidden="true"
-        onClick={leaving ? undefined : onClose}
+        onClick={leaving || !dismissible ? undefined : onClose}
       />
       <div
         ref={sheetRef}
@@ -170,24 +149,21 @@ export function BottomSheet({
         data-shortcut-modal={shortcutModal}
         data-bottom-sheet={dataSheet ?? ""}
         className={clsx(css.sheet, className)}
-        style={
-          dragOffsetY > 0 ? { transform: `translateY(${Math.round(dragOffsetY)}px)` } : undefined
-        }
       >
-        {showHandle && (
-          <div
-            className={css.handleZone}
-            aria-hidden="true"
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={(event) => finishDrag(event, false)}
-            onPointerCancel={(event) => finishDrag(event, true)}
-          >
-            <div className={css.handleBar} />
-          </div>
-        )}
-        {header !== undefined && <div className={css.header}>{header}</div>}
-        <div className={clsx(css.body, bodyClassName)}>{children}</div>
+        <div className={css.frame}>
+          {showHandle && (
+            <div
+              className={css.handleZone}
+              data-sheet-drag-handle=""
+              data-dismissible={dismissible ? undefined : "false"}
+              aria-hidden="true"
+            >
+              <div className={css.handleBar} />
+            </div>
+          )}
+          {header !== undefined && <div className={css.header}>{header}</div>}
+          <div className={clsx(css.body, bodyClassName)}>{children}</div>
+        </div>
       </div>
     </div>,
     portalContainer,

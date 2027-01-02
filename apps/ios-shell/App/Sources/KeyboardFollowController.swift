@@ -107,6 +107,17 @@ final class KeyboardFollowController: NSObject {
         setFollowing(pageFollows)
     }
 
+    /// The keyboard is gone. Drop the dismiss scroller in every phase so a short
+    /// transcript gets its bounce flags back. `dismissRegion` stays; the next touch
+    /// binds the scroller again. Unbinding mid-drag removes the pan target that
+    /// would have scheduled `checkRest()`.
+    @objc private func keyboardDidHide() {
+        let settleDrag = state.phase == .tracking && dismissScrollView != nil
+        setDismissScrollView(nil)
+        if settleDrag { checkRest() }
+        applyPageConfiguration()
+    }
+
     private func setFollowing(_ follow: Bool) {
         guard follow != isFollowing else { return }
         if follow {
@@ -147,9 +158,10 @@ final class KeyboardFollowController: NSObject {
         ] {
             center.addObserver(self, selector: #selector(keyboardWillMove(_:)), name: name, object: nil)
         }
-        // A keyboard that was not the page's is gone.
+        // A keyboard that was not the page's is gone. Hide also releases the
+        // dismiss scroller: once target is 0 the touch observer will not.
         center.addObserver(
-            self, selector: #selector(applyPageConfiguration),
+            self, selector: #selector(keyboardDidHide),
             name: UIResponder.keyboardDidHideNotification, object: nil
         )
     }

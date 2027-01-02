@@ -122,6 +122,7 @@ import {
   readClaudeNativeTitle,
   readClaudeSubagentTranscript,
   readClaudeTranscript,
+  type ClaudeTranscriptSource,
 } from "./claude-transcript.js";
 import {
   isoFromUnix,
@@ -185,6 +186,7 @@ export { planLimitFromAccountCredits, projectClaudePlanLimitToCredits };
 
 export interface ClaudeCodeAdapterOptions {
   command?: string;
+  openTranscript?: ClaudeTranscriptSource;
   environment?: NodeJS.ProcessEnv;
   authSlotsDir?: string;
   authDependencies?: ClaudeAuthDependencies;
@@ -3642,7 +3644,12 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       readNativeTitle: ({ cwd, sessionId }) =>
         readClaudeNativeTitle({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
       readSessionMessages: ({ cwd, sessionId }) =>
-        readClaudeTranscript({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
+        readClaudeTranscript({
+          cwd,
+          environment: this.#effectiveEnvironment(),
+          sessionId,
+          ...(options.openTranscript ? { openTranscript: options.openTranscript } : {}),
+        }),
       readSubagentMessages: async ({ cwd, sessionId, nativeSubagentId }) => {
         const environment = this.#effectiveEnvironment();
         return (

@@ -123,14 +123,12 @@ export function Modal({
   const maskRef = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const dragDismissedRef = useRef(false);
-  const everDismissibleRef = useRef(false);
 
   const desktopOpen = open && !internal;
   const isSheet = useIsMobileSheet(mobileSheet && !internal);
 
-  if (desktopOpen) {
-    if (dragDismissedRef.current) dragDismissedRef.current = false;
-    if (dismissible) everDismissibleRef.current = true;
+  if (desktopOpen && dragDismissedRef.current) {
+    dragDismissedRef.current = false;
   }
 
   const exitMs = isSheet ? (dragDismissedRef.current ? 0 : SHEET_EXIT_MS) : MODAL_EXIT_MS;
@@ -139,9 +137,6 @@ export function Modal({
     : undefined;
 
   const { mounted, leaving } = usePresenceExit(desktopOpen, exitMs, presenceOptions);
-  if (!mounted) {
-    everDismissibleRef.current = false;
-  }
   // Release Escape, focus return, and modal-layer lock immediately when `open` flips false.
   useModalLayer(dialog, desktopOpen, onClose);
   useSheetMotion({
@@ -181,8 +176,6 @@ export function Modal({
 
   if (!mounted) return null;
 
-  const showMobileHandle = isSheet && everDismissibleRef.current;
-
   return createPortal(
     <div
       ref={rootRef}
@@ -209,7 +202,7 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
       >
-        {showMobileHandle && (
+        {isSheet && (
           <div
             className={css.handleZone}
             data-sheet-drag-handle=""
@@ -220,7 +213,7 @@ export function Modal({
           </div>
         )}
         {headless ? (
-          showMobileHandle ? (
+          isSheet ? (
             <div className={css.headlessBody}>{children}</div>
           ) : (
             children

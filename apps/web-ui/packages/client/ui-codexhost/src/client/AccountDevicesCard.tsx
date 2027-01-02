@@ -721,6 +721,7 @@ export function AccountDevicesCard({
   const revokeModalBlock = (
     <Modal
       open={revokingDevice !== null}
+      dismissible={!revoking}
       onClose={() => {
         if (!revoking) setRevokingDevice(null);
       }}

@@ -3824,6 +3824,7 @@ function WorkspaceBrowserContent({
 
       <Modal
         open={deleteTarget !== null}
+        dismissible={!deleting}
         onClose={closeDelete}
         closeLabel={t("close")}
         title={t("delete.workspace")}

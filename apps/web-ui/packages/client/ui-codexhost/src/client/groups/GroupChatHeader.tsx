@@ -1889,9 +1889,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
       {/* Edit Member Modal (displayName + optional note only, no handle/ID) */}
       <Modal
         open={editingMember !== null}
-        onClose={() => {
-          if (!savingMember) setEditingMember(null);
-        }}
+        dismissible={!savingMember}
+        onClose={savingMember ? () => {} : () => setEditingMember(null)}
         title={t("member.editTitle")}
         closeLabel={t("close")}
         footer={
@@ -1963,6 +1962,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
       {/* Reset Member Session Confirmation Modal */}
       <Modal
         open={resettingMember !== null}
+        dismissible={!resettingBusy}
         onClose={() => {
           if (!resettingBusy) {
             setResetError(null);

@@ -92,6 +92,7 @@ export function WorkspaceRenameDialog({
   return (
     <Modal
       open={target !== null}
+      dismissible={!renaming}
       onClose={close}
       closeLabel={t("close")}
       title={t("rename.workspace.title")}

@@ -57,6 +57,7 @@ export function ExtensionInstallStarModal({ t, target, onClose, onChoose }: Prop
   return (
     <Modal
       open={target !== null}
+      dismissible={!saving}
       onClose={() => {
         if (!saving) onClose();
       }}

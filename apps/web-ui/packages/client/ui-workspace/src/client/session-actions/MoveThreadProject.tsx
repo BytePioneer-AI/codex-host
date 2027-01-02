@@ -154,6 +154,7 @@ function MoveProjectForm({
     <Modal
       phoneSidebar
       open
+      dismissible={!busy}
       title={t("menu.moveToProject")}
       closeLabel={t("close")}
       onClose={close}

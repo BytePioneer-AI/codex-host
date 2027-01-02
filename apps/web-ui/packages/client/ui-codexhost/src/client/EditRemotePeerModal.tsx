@@ -906,6 +906,7 @@ export function EditPeerModal({
   return (
     <Modal
       open
+      dismissible={!modalBusy}
       onClose={() => {
         if (!modalBusy) closeAndClearSecrets();
       }}

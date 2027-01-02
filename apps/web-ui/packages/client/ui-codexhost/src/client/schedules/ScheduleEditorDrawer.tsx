@@ -1394,7 +1394,10 @@ function ScheduleEditorDrawerContent({
       <>
         <BottomSheet
           open={open}
-          onClose={onClose}
+          dismissible={!saving}
+          onClose={() => {
+            if (!saving) onClose();
+          }}
           title={isEdit ? t("editor.editTitle") : t("editor.createTitle")}
           dataSheet="schedule-editor"
           header={

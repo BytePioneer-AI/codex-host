@@ -60,7 +60,7 @@ export function DiagramViewer({
   };
 
   return (
-    <Modal open headless title={title} onClose={onClose} className={css.dialog}>
+    <Modal open headless mobileSheet={false} title={title} onClose={onClose} className={css.dialog}>
       <div className={css.toolbar}>
         <span className={css.title}>{title}</span>
         <div className={css.controls}>

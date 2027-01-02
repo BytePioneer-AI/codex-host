@@ -105,6 +105,7 @@ export function SideChatDeleteDialog({
     <Modal
       open
       phoneSidebar
+      dismissible={!pending}
       onClose={close}
       closeLabel={t("sidechat.cancel")}
       title={t("sidechat.deleteTitle", { title: item.title })}

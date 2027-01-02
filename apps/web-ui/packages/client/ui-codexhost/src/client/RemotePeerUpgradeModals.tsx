@@ -75,6 +75,7 @@ export function ConfirmRunningTasksUpgradeModal({
   return (
     <Modal
       open
+      dismissible={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}

@@ -128,6 +128,7 @@ function DeleteAccountModal({
   return (
     <Modal
       open={open}
+      dismissible={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}

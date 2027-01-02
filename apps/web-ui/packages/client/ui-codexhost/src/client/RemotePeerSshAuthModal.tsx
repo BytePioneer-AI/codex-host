@@ -146,6 +146,7 @@ export function RemotePeerSshAuthModal({ controller, t }: Props): ReactNode {
   return (
     <Modal
       open
+      dismissible={!submitting}
       onClose={handleCancel}
       title={t(titleKeyForKind(active.kind))}
       closeLabel={t("connectDevices.close")}

@@ -218,6 +218,7 @@ function SectionNameDialog({
     <Modal
       phoneSidebar
       open
+      dismissible={state !== "saving"}
       onClose={close}
       closeLabel={t("close")}
       title={title}
@@ -309,6 +310,7 @@ function DeleteSectionConfirm({
     <Modal
       phoneSidebar
       open
+      dismissible={!deleting}
       onClose={close}
       closeLabel={t("close")}
       title={t("section.delete.title")}

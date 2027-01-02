@@ -118,6 +118,7 @@ function RenameForm({
     <Modal
       phoneSidebar
       open
+      dismissible={!renaming}
       onClose={close}
       closeLabel={t("close")}
       title={t("rename.session.title")}

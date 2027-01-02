@@ -879,6 +879,7 @@ export function DirectoryBrowser({
     <Modal
       phoneSidebar
       open={open}
+      dismissible={folderDraft === null && !busy}
       // Escape and mask reach every mounted Modal's document listener; while
       // the nested create dialog is up only that topmost dialog may close
       // (its own guard keeps an in-flight creation open), and an in-flight
@@ -1164,6 +1165,7 @@ export function DirectoryBrowser({
       <Modal
         phoneSidebar
         open={folderDraft !== null}
+        dismissible={!creatingFolder}
         onClose={() => {
           if (creatingFolder) return;
           setFolderDraft(null);

@@ -392,6 +392,7 @@ export function HandoffModal({
   return (
     <Modal
       open={open}
+      dismissible={!submitting}
       onClose={submitting ? () => {} : onClose}
       closeLabel={t("close")}
       title={t("handoff.modal.title")}

@@ -6,6 +6,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { bytesToBase64 } from "@deepseek-ai/dsh-util-crypto";
 import {
   DEFAULT_THUMBNAIL_DETACH_GRACE_MS,
+  OriginalImageRequests,
   computeThumbnailTargetMaxEdge,
   createAbortError,
   estimateDecodedImageBytes,
@@ -21,11 +22,11 @@ import {
   type PreparedImageBlob,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
-  HistoricalOriginalImageLoader,
   buildPersistentAttachmentKey,
   isDocumentHidden,
-  isImmutableAttachmentRef,
   originalDimsOf,
+  readHistoricalOriginal,
+  toBlobPart,
   type HistoricalOriginalImageOptions,
 } from "./historical-image-original.ts";
 
@@ -38,6 +39,27 @@ const DEFAULT_GALLERY_DISPLAY_WIDTH_PX = 240;
 const DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES = 512 * 1024;
 const WEB_IMAGE_PREFIX = "web-image:";
 const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
+
+function shouldPurgeAttachment(error: {
+  readonly code: string;
+  readonly details?: unknown;
+}): boolean {
+  if (
+    [
+      "session/attachment-not-found",
+      "auth/forbidden",
+      "auth/unauthorized",
+      "remote/auth-error",
+    ].includes(error.code)
+  )
+    return true;
+  const { details } = error;
+  if (typeof details !== "object" || details === null) return false;
+  return ["httpStatus", "status"].some((key) => {
+    const status = (details as Record<string, unknown>)[key];
+    return status === 401 || status === 403 || status === 404 || status === 410;
+  });
+}
 
 /** Memory budget configuration for the shared browser image URL cache. */
 export interface HistoricalImageCacheOptions {
@@ -146,7 +168,7 @@ export class HistoricalImageCache {
   private readonly byNameBytes = new Map<string, Set<CacheRecord>>();
   private readonly byPendingName = new Map<string, Set<CacheRecord>>();
   private readonly inflight = new Map<string, PendingImageLoad>();
-  private readonly originalLoader: HistoricalOriginalImageLoader;
+  private readonly originalLoader = new OriginalImageRequests();
   private readonly pendingPersistence = new Set<Promise<unknown>>();
   private readonly urlRefs = new Map<string, number>();
   private readonly disposeController = new AbortController();
@@ -184,14 +206,6 @@ export class HistoricalImageCache {
       options.persistentStore === undefined
         ? sharedPersistentThumbnailStore
         : options.persistentStore;
-    this.originalLoader = new HistoricalOriginalImageLoader(
-      this.sessions,
-      this.decodeQueue,
-      this.disposeController.signal,
-      (url) => this.retainUrl(url),
-      (url) => this.releaseUrl(url),
-      () => this.disposed,
-    );
     const onSustainedHidden = (): void => {
       this.evictUnleased();
     };
@@ -401,10 +415,9 @@ export class HistoricalImageCache {
       const targetMax = computeThumbnailTargetMaxEdge(this.galleryDisplayWidth);
       const previewWidth = quantizeTargetWidthSpec(targetMax);
       const persistentKey = buildPersistentAttachmentKey(sessionId, attachment, previewWidth);
-      const immutable = isImmutableAttachmentRef(attachment);
 
       let publishedWaiters: PendingImageWaiter[] | null = null;
-      const publishRecord = (record: CacheRecord): CacheRecord => {
+      const publishRecord = (record: CacheRecord, noStore = false): CacheRecord => {
         if (publishedWaiters !== null) return record;
         this.clearGraceTimer(created);
         if (this.inflight.get(key) === created) {
@@ -425,6 +438,12 @@ export class HistoricalImageCache {
             publishedWaiters.push(waiter);
           }
         }
+        if (noStore) {
+          // Waiters already hold their own URL refs. Never let a subsequent lookup
+          // reuse this response. Legacy raw URLs stay budgeted until eviction.
+          if (record.exposedWithoutLease) this.byKey.delete(key);
+          else this.deleteRecord(record);
+        }
         return record;
       };
 
@@ -435,11 +454,12 @@ export class HistoricalImageCache {
           typeof URL.createObjectURL === "function"
         ) {
           persistedRecord = await this.persistentStore.get(persistentKey, previewWidth);
+          if (persistedRecord && !persistedRecord.etag) {
+            this.trackPersistence(this.persistentStore.delete(persistentKey));
+            persistedRecord = undefined;
+          }
           if (controller.signal.aborted || this.disposed) {
             throw createAbortError(controller.signal);
-          }
-          if (persistedRecord !== undefined && immutable) {
-            return publishRecord(this.insertPersistedRecord(key, persistedRecord));
           }
         }
 
@@ -458,19 +478,7 @@ export class HistoricalImageCache {
               readOptions,
             );
             if (!result.ok) {
-              if (
-                persistedRecord !== undefined &&
-                result.error.code !== "session/attachment-not-found" &&
-                result.error.code !== "auth/forbidden" &&
-                result.error.code !== "auth/unauthorized"
-              ) {
-                return publishRecord(this.insertPersistedRecord(key, persistedRecord));
-              }
-              if (
-                this.persistentStore !== null &&
-                (result.error.code === "session/attachment-not-found" ||
-                  result.error.code === "auth/forbidden")
-              ) {
+              if (this.persistentStore !== null && shouldPurgeAttachment(result.error)) {
                 this.trackPersistence(this.persistentStore.delete(persistentKey));
               }
               throw Object.assign(new Error(result.error.message), result.error);
@@ -479,11 +487,19 @@ export class HistoricalImageCache {
               throw createAbortError(controller.signal);
             }
 
-            if (result.value.notModified === true && persistedRecord !== undefined) {
-              if (this.persistentStore !== null) {
+            const noStore = result.value.noStore === true;
+            const lostValidator =
+              persistedRecord && !result.value.notModified && !result.value.etag;
+            if (this.persistentStore !== null && (noStore || lostValidator)) {
+              this.trackPersistence(this.persistentStore.delete(persistentKey));
+            }
+            // A stable attachment ID identifies content, never the current reader's access.
+            if (result.value.notModified) {
+              if (!persistedRecord?.etag) throw new Error("Missing validated attachment preview");
+              if (!noStore && this.persistentStore !== null) {
                 this.trackPersistence(this.persistentStore.touch(persistentKey));
               }
-              return publishRecord(this.insertPersistedRecord(key, persistedRecord));
+              return publishRecord(this.insertPersistedRecord(key, persistedRecord), noStore);
             }
 
             budgetLease.adjust(result.value.data.byteLength);
@@ -516,6 +532,7 @@ export class HistoricalImageCache {
                   result.value.isPreviewThumbnail !== true,
                   etag,
                 ),
+                noStore,
               );
             }
 
@@ -566,7 +583,7 @@ export class HistoricalImageCache {
               prepared.isOriginal,
               etag,
             );
-            if (this.persistentStore !== null) {
+            if (this.persistentStore !== null && !noStore && etag !== undefined) {
               this.trackPersistence(
                 this.persistentStore.put({
                   key: persistentKey,
@@ -584,7 +601,7 @@ export class HistoricalImageCache {
                 }),
               );
             }
-            return publishRecord(record);
+            return publishRecord(record, noStore);
           },
         );
       };
@@ -719,17 +736,27 @@ export class HistoricalImageCache {
     }
     const existing = this.lookup(sessionId, attachment, true);
     if (existing !== undefined && existing.isOriginal) {
-      const leasedUrl = existing.url;
-      this.retainUrl(leasedUrl);
-      return Promise.resolve({
-        url: leasedUrl,
-        release: createOnceRelease(() => {
-          this.releaseUrl(leasedUrl);
-        }),
-      });
+      return Promise.resolve(this.leaseOriginal(existing.url));
     }
 
-    return this.originalLoader.load(sessionId, attachment, options);
+    return this.originalLoader.acquire(
+      cacheKey(sessionId, attachment.attachmentId),
+      signal,
+      async (sharedSignal) => {
+        const url = await readHistoricalOriginal(
+          binding.session,
+          attachment,
+          this.decodeQueue,
+          sharedSignal,
+        );
+        return this.leaseOriginal(url);
+      },
+    );
+  }
+
+  private leaseOriginal(url: string): OriginalImageLease {
+    this.retainUrl(url);
+    return { url, release: createOnceRelease(() => this.releaseUrl(url)) };
   }
 
   /**
@@ -1326,15 +1353,6 @@ function fallbackNameBytesKey(sessionId: SessionId, name: string, bytes: number)
 
 function fallbackPendingNameKey(sessionId: SessionId, name: string): string {
   return `${sessionId}\0${name}`;
-}
-
-function toBlobPart(data: Uint8Array): BlobPart {
-  if (data.buffer instanceof ArrayBuffer) {
-    return data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
-      ? data.buffer
-      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  }
-  return Uint8Array.from(data);
 }
 
 function addIndexedRecord(

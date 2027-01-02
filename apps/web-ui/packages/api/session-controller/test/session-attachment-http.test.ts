@@ -198,6 +198,13 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
       expectedCode: "auth/cross-origin",
     },
     {
+      label: "410 from a peer with a non-standard error code",
+      status: 410,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ error: { code: "gateway/internal", message: "gone" } }),
+      expectedCode: "gateway/internal",
+    },
+    {
       label: "403 forbidden without endpoint header",
       status: 403,
       headers: { "content-type": "text/plain" },
@@ -281,6 +288,7 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.code).toBe(expectedCode);
+      if (status === 410) expect(result.error.details).toMatchObject({ httpStatus: 410 });
     }
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(rpcMock).not.toHaveBeenCalled();
@@ -598,11 +606,13 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
       expect(url.searchParams.get("imagePreview")).toBe("thumbnail");
       expect(url.searchParams.get("previewWidth")).toBe("768");
       const inm = new Headers(init?.headers).get("if-none-match");
+      expect(init?.cache).toBe(inm ? "no-cache" : "reload");
       if (inm === '"thumb-etag-1"') {
         return new Response(null, {
           status: 304,
           headers: {
             etag: '"thumb-etag-1"',
+            "cache-control": "private, No-Store",
             [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
             [SESSION_ATTACHMENT_PREVIEW_HEADER]: SESSION_ATTACHMENT_PREVIEW_THUMBNAIL,
           },
@@ -613,6 +623,7 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
         headers: {
           "content-type": "image/webp",
           etag: '"thumb-etag-1"',
+          "cache-control": "private, No-Store",
           [SESSION_ATTACHMENT_ENDPOINT_HEADER]: SESSION_ATTACHMENT_ENDPOINT_VALUE,
           [SESSION_ATTACHMENT_PREVIEW_HEADER]: SESSION_ATTACHMENT_PREVIEW_THUMBNAIL,
           [SESSION_ATTACHMENT_META_HEADER]: encodeMetaHeader({
@@ -637,6 +648,7 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
     expect(thumb.ok).toBe(true);
     if (thumb.ok) {
       expect(thumb.value.isPreviewThumbnail).toBe(true);
+      expect(thumb.value.noStore).toBe(true);
       expect(thumb.value.etag).toBe('"thumb-etag-1"');
       expect(thumb.value.attachment.width).toBe(333);
     }
@@ -649,6 +661,7 @@ describe("Session.readAttachment binary HTTP transport and fallback", () => {
     expect(notModified.ok).toBe(true);
     if (notModified.ok) {
       expect(notModified.value.notModified).toBe(true);
+      expect(notModified.value.noStore).toBe(true);
       expect(notModified.value.etag).toBe('"thumb-etag-1"');
     }
 

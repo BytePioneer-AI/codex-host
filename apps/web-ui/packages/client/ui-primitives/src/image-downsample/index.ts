@@ -56,6 +56,7 @@ export type {
   PersistentThumbnailWriteInput,
 } from "./persistent-thumbnail-store.ts";
 export {
+  OriginalImageRequests,
   acquireControlledOriginalImage,
   clearInFlightControlledOriginalImages,
 } from "./original-lease.ts";

@@ -119,6 +119,7 @@ export {
   PERSISTENT_THUMBNAIL_FORMAT_VERSION,
   PERSISTENT_THUMBNAIL_STORE_NAME,
   PersistentThumbnailStore,
+  OriginalImageRequests,
   acquireControlledOriginalImage,
   buildImagePreviewThumbnailUrl,
   clearControlledImageThumbnailCache,

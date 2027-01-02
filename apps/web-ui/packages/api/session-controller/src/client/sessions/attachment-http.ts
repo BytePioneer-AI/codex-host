@@ -34,6 +34,7 @@ export interface ReadSessionAttachmentValue {
   readonly etag?: string | undefined;
   readonly isPreviewThumbnail?: boolean | undefined;
   readonly notModified?: boolean | undefined;
+  readonly noStore?: boolean | undefined;
 }
 
 const VALID_IMAGE_MEDIA_TYPES = new Set<string>([
@@ -326,7 +327,11 @@ function mapHttpError(
   text: string,
 ): RemoteFailure {
   if (structured !== undefined) {
-    return makeRemoteError(structured.code, structured.message, structured.details);
+    // A peer may use a domain-specific code even when the HTTP status revokes access.
+    return makeRemoteError(structured.code, structured.message, {
+      ...structured.details,
+      httpStatus: status,
+    });
   }
   switch (status) {
     case 401:
@@ -449,7 +454,12 @@ export async function readSessionAttachment(
       credentials: "same-origin",
       redirect: "error",
       ...(signal !== undefined ? { signal } : {}),
-      ...(options?.ifNoneMatch ? { cache: "no-cache" as const, headers } : {}),
+      // An unconditional preview read must also bypass a corrupt browser cache entry.
+      ...(options?.ifNoneMatch
+        ? { cache: "no-cache" as const, headers }
+        : request.requestedPreview
+          ? { cache: "reload" as const }
+          : {}),
     });
   } catch (error) {
     if (isAbortFailure(error, signal)) {
@@ -512,6 +522,11 @@ export async function readSessionAttachment(
   const isPreviewThumbnail =
     response.headers.get(SESSION_ATTACHMENT_PREVIEW_HEADER)?.trim().toLowerCase() ===
     SESSION_ATTACHMENT_PREVIEW_THUMBNAIL;
+  const noStore =
+    response.headers
+      .get("cache-control")
+      ?.split(",")
+      .some((directive) => directive.trim().toLowerCase() === "no-store") === true;
 
   if (response.status === 304 && isEndpoint && options?.ifNoneMatch) {
     const placeholderAttachment: ImageAttachmentRef = {
@@ -528,6 +543,7 @@ export async function readSessionAttachment(
         data: new Uint8Array(0),
         etag: etag ?? options.ifNoneMatch,
         ...(isPreviewThumbnail ? { isPreviewThumbnail: true } : {}),
+        ...(noStore ? { noStore: true } : {}),
         notModified: true,
       },
     };
@@ -602,6 +618,7 @@ export async function readSessionAttachment(
         data,
         ...(etag !== undefined ? { etag } : {}),
         ...(isPreviewThumbnail ? { isPreviewThumbnail: true } : {}),
+        ...(noStore ? { noStore: true } : {}),
       },
     };
   }

@@ -1590,7 +1590,7 @@ describe("HistoricalImageCache", () => {
     lease?.release();
   });
 
-  it("requests DPR-3 server thumbnails, skips client re-encoding on server thumbnail responses, persists across refresh, and cancels resolveOriginal safely", async () => {
+  function createPersistentHarness() {
     const createFakeIdb = () => {
       const databases = new Map<string, Map<string, Map<string, unknown>>>();
       const makeRequest = <T>(exec: () => T): IDBRequest<T> => {
@@ -1678,12 +1678,7 @@ describe("HistoricalImageCache", () => {
         },
       } as unknown as IDBFactory;
     };
-
-    vi.stubGlobal("devicePixelRatio", 3);
-    const createImageBitmapMock = vi.fn();
-    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
     const fakeIdb = createFakeIdb();
-
     const makeCache = () => {
       const store = new PersistentThumbnailStore({
         indexedDB: fakeIdb,
@@ -1719,6 +1714,98 @@ describe("HistoricalImageCache", () => {
         },
       };
     };
+    return { ...makeCache(), refresh: makeCache };
+  }
+
+  async function persistPreview(ref: ImageAttachmentRef) {
+    const h = createPersistentHarness();
+    cleanups.push(h.dispose);
+    const sid = "sess-revalidate" as SessionId;
+    const preview = {
+      attachment: ref,
+      data: new Uint8Array([1]),
+      etag: '"v1"',
+      isPreviewThumbnail: true,
+    };
+    const read = vi.fn().mockResolvedValueOnce({ ok: true, value: preview });
+    h.mount(sid, read);
+    (await h.cache.acquireLease(sid, ref)).release();
+    await h.cache.flushPersistence();
+    expect(h.store.stats().entries).toBe(1);
+    h.cache.evictUnleased();
+    return { ...h, read, preview, sid };
+  }
+
+  it.each([
+    ["web-image:immutable.png", "auth/unauthorized", 401],
+    ["peer-image:remote", "remote/auth-error", 500],
+    ["peer-image:remote", "auth/forbidden", 403],
+    ["peer-image:remote", "session/attachment-not-found", 404],
+    ["peer-image:remote", "gateway/internal", 410],
+    ["peer-image:remote", "gateway/internal", 503],
+  ] as const)("never displays persisted %s after %s (HTTP %i)", async (id, code, status) => {
+    const ref = makeRef(id);
+    const h = await persistPreview(ref);
+    const { read, sid } = h;
+    read.mockResolvedValueOnce({
+      ok: false,
+      error: { code, message: "unavailable", details: { status } },
+    });
+
+    await expect(h.cache.acquireLease(sid, ref)).rejects.toMatchObject({ code });
+    expect(read.mock.calls[1]?.[1]).toMatchObject({ ifNoneMatch: '"v1"' });
+    expect(h.cache.peek(sid, ref)).toBeUndefined();
+    await h.cache.flushPersistence();
+    expect(h.store.stats().entries).toBe(status === 503 ? 1 : 0);
+  });
+
+  it.each([200, 304])(
+    "limits a no-store %i to consumers already waiting for that response",
+    async (status) => {
+      const ref = { ...makeRef("peer-image:private"), fingerprint: "stable" };
+      const h = await persistPreview(ref);
+      const { read, sid, preview } = h;
+      read
+        .mockResolvedValueOnce({
+          ok: true,
+          value: {
+            ...preview,
+            noStore: true,
+            notModified: status === 304,
+            data: status === 304 ? new Uint8Array(0) : new Uint8Array([2]),
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          error: { code: "remote/auth-error", message: "revoked" },
+        });
+
+      const [a, b] = await Promise.all([
+        h.cache.acquireLease(sid, ref),
+        h.cache.acquireLease(sid, ref),
+      ]);
+      expect(read.mock.calls[1]?.[1]).toMatchObject({ ifNoneMatch: '"v1"' });
+      await h.cache.flushPersistence();
+      expect(h.store.stats().entries).toBe(0);
+      expect(h.cache.peek(sid, ref)).toBeUndefined();
+      expect(a.url).toBe(b.url);
+      a.release();
+      expect(new Uint8Array(await (await fetch(b.url)).arrayBuffer())).toEqual(
+        new Uint8Array([status === 304 ? 1 : 2]),
+      );
+      b.release();
+      await expect(fetch(b.url)).rejects.toThrow();
+      await expect(h.cache.acquireLease(sid, ref)).rejects.toMatchObject({
+        code: "remote/auth-error",
+      });
+      expect(read.mock.calls[2]?.[1]?.ifNoneMatch).toBeUndefined();
+    },
+  );
+
+  it("requests DPR-3 server thumbnails, skips client re-encoding on server thumbnail responses, persists across refresh, and cancels resolveOriginal safely", async () => {
+    vi.stubGlobal("devicePixelRatio", 3);
+    const createImageBitmapMock = vi.fn();
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
 
     let seq = 0;
     const origCreate = URL.createObjectURL;
@@ -1726,8 +1813,8 @@ describe("HistoricalImageCache", () => {
     URL.createObjectURL = vi.fn(() => `blob:hist-idb-${String(++seq)}`);
     URL.revokeObjectURL = vi.fn();
 
-    const h1 = makeCache();
-    const h2 = makeCache();
+    const h1 = createPersistentHarness();
+    const h2 = h1.refresh();
     cleanups.push(() => {
       h1.dispose();
       h2.dispose();
@@ -1787,24 +1874,35 @@ describe("HistoricalImageCache", () => {
     expect(h1.cache.peekDimensions(sid, ref)).toEqual({ width: 1170, height: 2532 });
     previewLease.release();
 
-    // 2. Refresh: brand-new HistoricalImageCache hits IndexedDB for immutable web-image with 0 readAttachment calls!
-    const readAfterRefresh = vi.fn(
-      (
-        attachmentId: AttachmentId,
-        options?: { signal?: AbortSignal; imagePreview?: string; previewWidth?: number },
-      ) => readAttachment(attachmentId, options),
-    );
+    // The immutable identifier still needs a new authorization before reusing bytes.
+    const readAfterRefresh = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          attachment: ref,
+          data: new Uint8Array(0),
+          etag: '"thumb-att-1"',
+          notModified: true,
+        },
+      })
+      .mockImplementation(readAttachment);
     h2.mount(sid, readAfterRefresh);
     const hydratedLease = await h2.cache.acquireLease(sid, ref);
-    expect(readAfterRefresh).not.toHaveBeenCalled();
+    expect(readAfterRefresh.mock.calls[0]?.[1]).toMatchObject({
+      imagePreview: "thumbnail",
+      previewWidth: 768,
+      ifNoneMatch: '"thumb-att-1"',
+    });
+    expect(h2.cache.peekDimensions(sid, ref)).toEqual({ width: 1170, height: 2532 });
     expect(hydratedLease.url).toBe("blob:hist-idb-2");
     hydratedLease.release();
 
     // 2b. Invalidating a broken cached thumbnail purges both memory and IndexedDB so retries recover cleanly.
     h2.cache.invalidate(sid, ref);
-    await h2.cache.flushPersistence();
     const recoveredLease = await h2.cache.acquireLease(sid, ref);
-    expect(readAfterRefresh).toHaveBeenCalledTimes(1);
+    expect(readAfterRefresh.mock.calls[1]?.[1]).toMatchObject({ imagePreview: "thumbnail" });
+    expect(readAfterRefresh.mock.calls[1]?.[1]?.ifNoneMatch).toBeUndefined();
     recoveredLease.release();
 
     // 3. Opening Lightbox (resolveOriginal) fetches full original (WITHOUT imagePreview) because server thumbnail is NOT original!
@@ -1812,6 +1910,7 @@ describe("HistoricalImageCache", () => {
     const browsingCtrl = new AbortController();
     const browsingOrig = h1.cache.resolveOriginal(sid, ref, { signal: browsingCtrl.signal });
     const explicitOrig = h1.cache.resolveOriginal(sid, ref);
+    const concurrentOrig = h1.cache.resolveOriginal(sid, ref);
     await vi.waitFor(() => expect(readAttachment).toHaveBeenCalledTimes(3));
     expect(
       (receivedOptions[2] as { imagePreview?: unknown } | undefined)?.imagePreview,
@@ -1825,9 +1924,14 @@ describe("HistoricalImageCache", () => {
       ok: true,
       value: { attachment: ref, data: new Uint8Array(2048) },
     });
-    const explicitLease = await explicitOrig;
+    const [explicitLease, concurrentLease] = await Promise.all([explicitOrig, concurrentOrig]);
     expect(explicitLease.url).toBe("blob:hist-idb-4");
+    expect(concurrentLease.url).toBe(explicitLease.url);
     explicitLease.release();
+    explicitLease.release();
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(concurrentLease.url);
+    concurrentLease.release();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(concurrentLease.url);
     expect(PERSISTENT_THUMBNAIL_STORE_NAME).toBe("thumbnails");
   });
 

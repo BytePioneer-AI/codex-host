@@ -22,34 +22,101 @@ export interface AcquireControlledOriginalImageOptions {
   readonly baseUri?: string | undefined;
 }
 
-interface SharedOriginalResource {
-  readonly url: string;
-  activeLeases: number;
-  revoked: boolean;
-}
-
 interface OriginalWaiter {
-  readonly signal: AbortSignal | undefined;
-  readonly resolve: (lease: ControlledOriginalImageLease) => void;
-  readonly reject: (reason?: unknown) => void;
-  readonly cleanup: () => void;
+  resolve: (lease: ControlledOriginalImageLease) => void;
+  reject: (reason: unknown) => void;
 }
 
-interface InFlightOriginalFetch {
+interface OriginalRequest {
   readonly controller: AbortController;
   readonly waiters: Set<OriginalWaiter>;
 }
 
-const inFlightOriginals = new Map<string, InFlightOriginalFetch>();
+/**
+ * Share concurrent reads, not cached bytes. Each owner supplies the underlying
+ * lease and keeps its own key space, authorization and byte budget.
+ */
+export class OriginalImageRequests {
+  private readonly pending = new Map<string, OriginalRequest>();
 
-function createOnceRelease(fn: () => void): () => void {
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    fn();
-  };
+  acquire(
+    key: string,
+    signal: AbortSignal | undefined,
+    read: (signal: AbortSignal) => Promise<ControlledOriginalImageLease>,
+  ): Promise<ControlledOriginalImageLease> {
+    if (signal?.aborted) return Promise.reject(createAbortError(signal));
+    let request = this.pending.get(key);
+    if (!request) {
+      const created: OriginalRequest = { controller: new AbortController(), waiters: new Set() };
+      this.pending.set(key, created);
+      request = created;
+      void read(created.controller.signal).then(
+        (resource) => {
+          if (this.pending.get(key) === created) this.pending.delete(key);
+          let remaining = created.waiters.size;
+          if (!remaining) {
+            resource.release();
+            return;
+          }
+          for (const waiter of created.waiters) {
+            let released = false;
+            waiter.resolve({
+              url: resource.url,
+              release() {
+                if (released) return;
+                released = true;
+                if (--remaining === 0) resource.release();
+              },
+            });
+          }
+          created.waiters.clear();
+        },
+        (error: unknown) => this.reject(key, created, error),
+      );
+    }
+
+    const shared = request;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        if (!shared.waiters.delete(waiter)) return;
+        const error = createAbortError(signal);
+        if (!shared.waiters.size) {
+          this.pending.delete(key);
+          shared.controller.abort(error);
+        }
+        reject(error);
+      };
+      const waiter: OriginalWaiter = {
+        resolve(lease) {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(lease);
+        },
+        reject(error) {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      };
+      shared.waiters.add(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  private reject(key: string, request: OriginalRequest, error: unknown): void {
+    if (this.pending.get(key) === request) this.pending.delete(key);
+    for (const waiter of request.waiters) waiter.reject(error);
+    request.waiters.clear();
+  }
+
+  abortAll(): void {
+    for (const [key, request] of this.pending) {
+      const error = createAbortError();
+      this.reject(key, request, error);
+      request.controller.abort(error);
+    }
+  }
 }
+
+const inFlightOriginals = new OriginalImageRequests();
 
 function revokeBlobUrlSafely(url: string): void {
   if (!url.startsWith("blob:") || typeof URL.revokeObjectURL !== "function") return;
@@ -83,147 +150,24 @@ export function acquireControlledOriginalImage(
 
   const canonicalUrl = stripImagePreviewParams(resolveControlledImageUrl(rawUrl, options.baseUri));
 
-  let active = inFlightOriginals.get(canonicalUrl);
-  if (active !== undefined && active.controller.signal.aborted) {
-    if (inFlightOriginals.get(canonicalUrl) === active) {
-      inFlightOriginals.delete(canonicalUrl);
-    }
-    active = undefined;
-  }
-
-  if (active === undefined) {
-    const controller = new AbortController();
-    const waiters = new Set<OriginalWaiter>();
-    const created: InFlightOriginalFetch = { controller, waiters };
-    inFlightOriginals.set(canonicalUrl, created);
-
-    void fetch(canonicalUrl, {
+  return inFlightOriginals.acquire(canonicalUrl, signal, async (sharedSignal) => {
+    const response = await fetch(canonicalUrl, {
       credentials: "same-origin",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(
-            `Controlled original image fetch failed with HTTP ${String(response.status)}`,
-          );
-        }
-        const blob = await response.blob();
-        if (controller.signal.aborted) {
-          throw createAbortError(controller.signal);
-        }
-        const url = URL.createObjectURL(blob);
-        const resource: SharedOriginalResource = {
-          url,
-          activeLeases: 0,
-          revoked: false,
-        };
-        return resource;
-      })
-      .then(
-        (resource) => {
-          if (inFlightOriginals.get(canonicalUrl) === created) {
-            inFlightOriginals.delete(canonicalUrl);
-          }
-          const snapshot = [...created.waiters];
-          created.waiters.clear();
-          const surviving: OriginalWaiter[] = [];
-          for (const waiter of snapshot) {
-            waiter.cleanup();
-            if (waiter.signal?.aborted) {
-              waiter.reject(createAbortError(waiter.signal));
-            } else {
-              surviving.push(waiter);
-            }
-          }
-          if (surviving.length === 0) {
-            if (!resource.revoked) {
-              resource.revoked = true;
-              revokeBlobUrlSafely(resource.url);
-            }
-            return;
-          }
-          for (const waiter of surviving) {
-            resource.activeLeases += 1;
-            waiter.resolve({
-              url: resource.url,
-              release: createOnceRelease(() => {
-                resource.activeLeases = Math.max(0, resource.activeLeases - 1);
-                if (resource.activeLeases === 0 && !resource.revoked) {
-                  resource.revoked = true;
-                  revokeBlobUrlSafely(resource.url);
-                }
-              }),
-            });
-          }
-        },
-        (error: unknown) => {
-          if (inFlightOriginals.get(canonicalUrl) === created) {
-            inFlightOriginals.delete(canonicalUrl);
-          }
-          const snapshot = [...created.waiters];
-          created.waiters.clear();
-          for (const waiter of snapshot) {
-            waiter.cleanup();
-            waiter.reject(error);
-          }
-        },
+      signal: sharedSignal,
+    });
+    if (!response.ok) {
+      throw new Error(
+        `Controlled original image fetch failed with HTTP ${String(response.status)}`,
       );
-
-    active = created;
-  }
-
-  const shared = active;
-  return new Promise<ControlledOriginalImageLease>((resolve, reject) => {
-    let settled = false;
-    const onAbort = (): void => {
-      if (settled) return;
-      settled = true;
-      shared.waiters.delete(waiter);
-      if (shared.waiters.size === 0) {
-        if (inFlightOriginals.get(canonicalUrl) === shared) {
-          inFlightOriginals.delete(canonicalUrl);
-        }
-        shared.controller.abort(createAbortError(signal));
-      }
-      reject(createAbortError(signal));
-    };
-    const waiter: OriginalWaiter = {
-      signal,
-      resolve: (lease) => {
-        if (settled) {
-          lease.release();
-          return;
-        }
-        settled = true;
-        resolve(lease);
-      },
-      reject: (reason) => {
-        if (settled) return;
-        settled = true;
-        reject(reason);
-      },
-      cleanup: () => {
-        if (signal !== undefined) {
-          signal.removeEventListener("abort", onAbort);
-        }
-      },
-    };
-    if (signal !== undefined) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
     }
-    shared.waiters.add(waiter);
+    const blob = await response.blob();
+    if (sharedSignal.aborted) throw createAbortError(sharedSignal);
+    const url = URL.createObjectURL(blob);
+    return { url, release: () => revokeBlobUrlSafely(url) };
   });
 }
 
 /** Abort all in-flight controlled original image fetches (e.g. for test teardown). */
 export function clearInFlightControlledOriginalImages(): void {
-  const active = [...inFlightOriginals.values()];
-  inFlightOriginals.clear();
-  for (const item of active) {
-    item.controller.abort(createAbortError());
-  }
+  inFlightOriginals.abortAll();
 }

@@ -18,11 +18,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ImageLightbox, type ImageLightboxLabels } from "./ImageLightbox.tsx";
-import { Button } from "./Button.tsx";
+import { ImageLightbox, ImageLightboxRetry, type ImageLightboxLabels } from "./ImageLightbox.tsx";
 import { StateDot } from "./StateDot.tsx";
 import { routeAnnotatedFileToComposer } from "./image-annotator-core.ts";
-import { createAbortError, isAbortError } from "./image-downsample/index.ts";
+import { createAbortError } from "./image-downsample/index.ts";
 import {
   isLightboxRenderableImagePath,
   lightboxImageNameOf,
@@ -108,9 +107,6 @@ export interface ImageLightboxGalleryLabels extends ImageLightboxLabels {
   readonly next: string;
   /** Loading status shown while a lazy image resolves. */
   readonly loading?: string | undefined;
-  /** Error status shown when an image cannot be loaded. */
-  readonly failed?: string | undefined;
-  readonly retry?: string | undefined;
 }
 
 export interface ImageLightboxGalleryContextValue {
@@ -373,183 +369,87 @@ export function ImageLightboxGalleryProvider({
 
   const activeEntry = session !== null ? (session.items[session.index] ?? null) : null;
   const originalReadyPromiseRef = useRef<Promise<string | null> | null>(null);
-  const activeLoadControllerRef = useRef<AbortController | null>(null);
-  const urlLeaseRef = useRef<LightboxOriginalLease | null>(null);
-  const originalLeaseRef = useRef<LightboxOriginalLease | null>(null);
-  const settledSlideRef = useRef<{
-    entry: LightboxGalleryEntry | null;
-    urlResolved: boolean;
-    originalResolved: boolean;
-  }>({ entry: null, urlResolved: false, originalResolved: false });
-  const ensureOriginalReady = useCallback(() => {
-    if (originalLeaseRef.current !== null) {
-      return Promise.resolve(originalLeaseRef.current.url);
-    }
-    if (originalReadyPromiseRef.current !== null) {
-      return originalReadyPromiseRef.current;
-    }
-    const entry = settledSlideRef.current.entry;
-    if (entry?.loadOriginal === undefined) {
-      return Promise.resolve(null);
-    }
-    const requestedEntry = entry;
-    const explicitPromise = entry
-      .loadOriginal()
-      .then((resolved) => {
-        if (settledSlideRef.current.entry !== requestedEntry) {
-          resolved.release();
-          return resolved.url;
-        }
-        originalLeaseRef.current?.release();
-        originalLeaseRef.current = resolved;
-        settledSlideRef.current.originalResolved = true;
-        setOriginalUrl(resolved.url);
-        setLoadFailed(resolved.url === "");
-        return resolved.url;
-      })
-      .catch(() => null);
-    originalReadyPromiseRef.current = explicitPromise;
-    return explicitPromise;
-  }, []);
+  const ensureOriginalReady = useCallback(
+    () => originalReadyPromiseRef.current ?? Promise.resolve(null),
+    [],
+  );
 
-  // Abort pending browsing-context original/lazy fetches when backgrounded; do NOT auto-re-fetch on foreground return.
-  // Completed originals remain visible, and re-opening, switching slides, retrying, or explicit actions fetch on demand.
-  useEffect(() => {
-    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
-    const onVisibilityChange = (): void => {
-      if (document.hidden && activeLoadControllerRef.current !== null) {
-        activeLoadControllerRef.current.abort(createAbortError());
-        activeLoadControllerRef.current = null;
-        if (!settledSlideRef.current.originalResolved) {
-          originalReadyPromiseRef.current = null;
-        }
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, []);
-
-  // Release slide leases and reset state synchronously before paint on slide switch, close, or manual retry.
+  // Reset before paint. A hidden document cancels only pending browsing reads.
+  // Completed images and leases survive until navigation, retry or close.
   useLayoutEffect(() => {
-    activeLoadControllerRef.current?.abort(createAbortError());
-    activeLoadControllerRef.current = null;
-    if (urlLeaseRef.current !== null) {
-      urlLeaseRef.current.release();
-      urlLeaseRef.current = null;
-    }
-    if (originalLeaseRef.current !== null) {
-      originalLeaseRef.current.release();
-      originalLeaseRef.current = null;
-    }
     setResolvedUrl(null);
     setOriginalUrl(null);
     setRetryUrl(null);
     setLoadFailed(false);
-    originalReadyPromiseRef.current = null;
-    settledSlideRef.current = {
-      entry: activeEntry,
-      urlResolved:
-        activeEntry === null || activeEntry.src !== "" || activeEntry.loadUrl === undefined,
-      originalResolved: activeEntry === null || activeEntry.loadOriginal === undefined,
-    };
-    return () => {
-      activeLoadControllerRef.current?.abort(createAbortError());
-      activeLoadControllerRef.current = null;
-      if (urlLeaseRef.current !== null) {
-        urlLeaseRef.current.release();
-        urlLeaseRef.current = null;
-      }
-      if (originalLeaseRef.current !== null) {
-        originalLeaseRef.current.release();
-        originalLeaseRef.current = null;
-      }
-      settledSlideRef.current = { entry: null, urlResolved: true, originalResolved: true };
-    };
-  }, [activeEntry, attempt]);
-
-  // Trigger cancellable lazy/original loads for the active slide while the document is visible.
-  useLayoutEffect(() => {
     if (activeEntry === null) return;
-    if (typeof document !== "undefined" && document.hidden === true) return;
-    const state = settledSlideRef.current;
-    if (state.entry !== activeEntry) return;
-    const needLazyUrl =
-      activeEntry.src === "" && activeEntry.loadUrl !== undefined && !state.urlResolved;
-    const needOriginal = activeEntry.loadOriginal !== undefined && !state.originalResolved;
-    if (!needLazyUrl && !needOriginal) {
-      if (
-        activeEntry.src === "" &&
-        !activeEntry.loadOriginal &&
-        activeEntry.loadUrl === undefined
-      ) {
-        setLoadFailed(true);
-      }
+    const loadUrl = activeEntry.src === "" ? activeEntry.loadUrl : undefined;
+    const { loadOriginal } = activeEntry;
+    if (!loadUrl && !loadOriginal) {
+      if (!activeEntry.src) setLoadFailed(true);
+      return;
+    }
+    if (document.hidden) {
+      setLoadFailed(true);
       return;
     }
 
-    let alive = true;
     const controller = new AbortController();
-    activeLoadControllerRef.current = controller;
+    const { signal } = controller;
+    let urlLease: LightboxOriginalLease | undefined;
+    let originalLease: LightboxOriginalLease | undefined;
+    let pendingUrl = !!loadUrl;
+    const onVisibilityChange = () => {
+      if (!document.hidden || signal.aborted) return;
+      controller.abort(createAbortError());
+      // ImageLightbox gives a decoded thumbnail precedence over this fallback.
+      if (loadOriginal ? !originalLease : pendingUrl) {
+        originalReadyPromiseRef.current = null;
+        setLoadFailed(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
-    if (needLazyUrl && activeEntry.loadUrl !== undefined) {
-      void activeEntry
-        .loadUrl({ signal: controller.signal })
+    if (loadUrl) {
+      void loadUrl({ signal })
         .then((result) => {
-          if (!alive || controller.signal.aborted) {
+          if (signal.aborted) {
             if (typeof result !== "string") result.release();
             return;
           }
-          if (typeof result !== "string") {
-            urlLeaseRef.current?.release();
-            urlLeaseRef.current = result;
-          }
+          pendingUrl = false;
+          if (typeof result !== "string") urlLease = result;
           const url = typeof result === "string" ? result : result.url;
-          state.urlResolved = true;
           setResolvedUrl(url);
-          if (url === "" && !activeEntry.loadOriginal) setLoadFailed(true);
+          if (!url && !loadOriginal) setLoadFailed(true);
         })
-        .catch((error: unknown) => {
-          if (!alive || controller.signal.aborted || isAbortError(error)) return;
-          if (!activeEntry.loadOriginal) setLoadFailed(true);
+        .catch(() => {
+          if (!signal.aborted && !loadOriginal) setLoadFailed(true);
         });
     }
-
-    if (needOriginal && activeEntry.loadOriginal !== undefined) {
-      const pendingOriginal = activeEntry
-        .loadOriginal({ signal: controller.signal })
+    if (loadOriginal) {
+      originalReadyPromiseRef.current = loadOriginal({ signal })
         .then((resolved) => {
-          if (!alive || controller.signal.aborted) {
+          if (signal.aborted) {
             resolved.release();
             return null;
           }
-          originalLeaseRef.current?.release();
-          originalLeaseRef.current = resolved;
-          state.originalResolved = true;
+          originalLease = resolved;
           setOriginalUrl(resolved.url);
-          setLoadFailed(resolved.url === "");
+          setLoadFailed(!resolved.url);
           return resolved.url;
         })
-        .catch((error: unknown) => {
-          if (!alive || controller.signal.aborted || isAbortError(error)) return null;
-          // A usable preview still takes precedence over the error surface.
-          setLoadFailed(true);
+        .catch(() => {
+          if (!signal.aborted) setLoadFailed(true);
           return null;
         });
-      originalReadyPromiseRef.current = pendingOriginal;
-      void pendingOriginal;
     }
 
     return () => {
-      alive = false;
-      if (activeLoadControllerRef.current === controller) {
-        activeLoadControllerRef.current = null;
-      }
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       controller.abort(createAbortError());
-      if (!state.originalResolved) {
-        originalReadyPromiseRef.current = null;
-      }
+      originalReadyPromiseRef.current = null;
+      urlLease?.release();
+      originalLease?.release();
     };
   }, [activeEntry, attempt]);
 
@@ -608,12 +508,7 @@ export function ImageLightboxGalleryProvider({
   const totalCount = session?.items.length ?? 0;
   const displayAlt = activeEntry?.alt ?? "";
   const fallbackNode = loadFailed ? (
-    <div className={css.fallbackCard}>
-      <span role="status">{labels.failed ?? "Image preview unavailable"}</span>
-      <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
-        {labels.retry ?? "Retry"}
-      </Button>
-    </div>
+    <ImageLightboxRetry labels={labels} onRetry={() => setAttempt((value) => value + 1)} />
   ) : (
     <div className={css.loading} role="status">
       <StateDot state="ongoing" size={20} inheritColor />

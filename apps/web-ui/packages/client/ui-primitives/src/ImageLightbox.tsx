@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { Button } from "./Button.tsx";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import { focusWithoutRing } from "./focus.ts";
 import {
@@ -36,8 +37,28 @@ export interface ImageLightboxLabels {
   dialog: string;
   /** Accessible label of the close control. */
   close: string;
+  /** Error and retry labels shared with the gallery. */
+  failed?: string | undefined;
+  retry?: string | undefined;
   /** Optional localized strings for the inline image annotator toolbar. */
   annotator?: Partial<ImageAnnotatorLabels> | undefined;
+}
+
+export function ImageLightboxRetry({
+  labels,
+  onRetry,
+}: {
+  labels: ImageLightboxLabels;
+  onRetry: () => void;
+}) {
+  return (
+    <div className={css.fallbackCard}>
+      <span role="status">{labels.failed ?? "Image preview unavailable"}</span>
+      <Button variant="outline" onClick={onRetry}>
+        {labels.retry ?? "Retry"}
+      </Button>
+    </div>
+  );
 }
 
 /** Optional multi-image gallery navigation controls rendered inside the lightbox. */
@@ -453,113 +474,65 @@ export function ImageLightbox({
     typeof fetch === "function" &&
     typeof URL.createObjectURL === "function" &&
     isControlledSameOriginImageUrl(rawOriginalSrc);
-  const [controlledOriginalState, setControlledOriginalState] = useState<{
+  const [attempt, setAttempt] = useState(0);
+  const [controlledOriginal, setControlledOriginal] = useState<{
     readonly forSrc: string;
-    readonly url: string;
+    readonly url: string | null;
   } | null>(null);
-  const controlledOriginalLeaseRef = useRef<{
-    readonly forSrc: string;
-    readonly lease: ControlledOriginalImageLease;
-  } | null>(null);
-  const controlledOriginalInFlightRef = useRef<AbortController | null>(null);
+  const controlledLease = useRef<ControlledOriginalImageLease | null>(null);
   const onImageErrorRef = useRef(onImageError);
   onImageErrorRef.current = onImageError;
 
-  // Abort pending full-resolution original fetches when backgrounded without auto-re-fetching on foreground return.
+  // Keep a completed original through the exit animation. A slide switch or
+  // the end of the animation changes rawOriginalSrc and releases the lease.
   useEffect(() => {
-    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
-    const onVisibilityChange = (): void => {
-      if (document.hidden && controlledOriginalInFlightRef.current !== null) {
-        controlledOriginalInFlightRef.current.abort(createAbortError());
-        controlledOriginalInFlightRef.current = null;
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    setControlledOriginal(null);
     return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      controlledLease.current?.release();
+      controlledLease.current = null;
     };
-  }, []);
-
-  // Release any previous controlled original lease when switching slides or finishing exit.
-  useEffect(() => {
-    const held = controlledOriginalLeaseRef.current;
-    if (
-      held !== null &&
-      (!mounted || !controlledOriginalEligible || held.forSrc !== rawOriginalSrc)
-    ) {
-      held.lease.release();
-      controlledOriginalLeaseRef.current = null;
-      setControlledOriginalState(null);
-    }
-  }, [mounted, controlledOriginalEligible, rawOriginalSrc]);
+  }, [rawOriginalSrc]);
 
   useEffect(() => {
-    return () => {
-      controlledOriginalInFlightRef.current?.abort(createAbortError());
-      controlledOriginalInFlightRef.current = null;
-      if (controlledOriginalLeaseRef.current !== null) {
-        controlledOriginalLeaseRef.current.lease.release();
-        controlledOriginalLeaseRef.current = null;
-      }
-    };
-  }, []);
-
-  // Fetch controlled same-origin originals via AbortSignal so closing, switching slides,
-  // leaving the session/room, or backgrounding cancels in-flight full-resolution reads immediately.
-  useEffect(() => {
-    if (!activeOpen || !controlledOriginalEligible) {
-      controlledOriginalInFlightRef.current?.abort(createAbortError());
-      controlledOriginalInFlightRef.current = null;
-      return;
-    }
-    if (controlledOriginalLeaseRef.current?.forSrc === rawOriginalSrc) {
-      return;
-    }
-    if (typeof document !== "undefined" && document.hidden === true) {
-      return;
-    }
-    let alive = true;
+    if (!activeOpen || !controlledOriginalEligible || controlledLease.current !== null) return;
     const controller = new AbortController();
-    controlledOriginalInFlightRef.current = controller;
+    const onVisibilityChange = () => {
+      if (!document.hidden || controller.signal.aborted) return;
+      controller.abort(createAbortError());
+      setControlledOriginal({ forSrc: rawOriginalSrc, url: null });
+    };
+    if (document.hidden) {
+      onVisibilityChange();
+      return;
+    }
+    setControlledOriginal(null);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     void acquireControlledOriginalImage(rawOriginalSrc, { signal: controller.signal }).then(
       (lease) => {
-        if (controlledOriginalInFlightRef.current === controller) {
-          controlledOriginalInFlightRef.current = null;
-        }
-        if (!alive || controller.signal.aborted) {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        if (controller.signal.aborted) {
           lease.release();
           return;
         }
-        if (controlledOriginalLeaseRef.current !== null) {
-          controlledOriginalLeaseRef.current.lease.release();
-        }
-        controlledOriginalLeaseRef.current = { forSrc: rawOriginalSrc, lease };
-        setControlledOriginalState({ forSrc: rawOriginalSrc, url: lease.url });
+        controlledLease.current = lease;
+        setControlledOriginal({ forSrc: rawOriginalSrc, url: lease.url });
       },
       (error: unknown) => {
-        if (controlledOriginalInFlightRef.current === controller) {
-          controlledOriginalInFlightRef.current = null;
-        }
-        if (!alive || controller.signal.aborted || isAbortError(error)) {
-          return;
-        }
-        onImageErrorRef.current?.();
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        if (controller.signal.aborted || isAbortError(error)) return;
+        if (onImageErrorRef.current) onImageErrorRef.current();
+        else setControlledOriginal({ forSrc: rawOriginalSrc, url: null });
       },
     );
     return () => {
-      alive = false;
-      if (controlledOriginalInFlightRef.current === controller) {
-        controlledOriginalInFlightRef.current = null;
-      }
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       controller.abort(createAbortError());
     };
-  }, [activeOpen, controlledOriginalEligible, rawOriginalSrc]);
+  }, [activeOpen, controlledOriginalEligible, rawOriginalSrc, attempt]);
 
-  const effectiveOriginalSrc = controlledOriginalEligible
-    ? controlledOriginalState?.forSrc === rawOriginalSrc
-      ? controlledOriginalState.url
-      : ""
-    : rawOriginalSrc;
+  const controlledUrl =
+    controlledOriginal?.forSrc === rawOriginalSrc ? controlledOriginal.url : undefined;
+  const effectiveOriginalSrc = controlledOriginalEligible ? (controlledUrl ?? "") : rawOriginalSrc;
   const original = useLightboxImage(
     effectiveOriginalSrc,
     false,
@@ -778,8 +751,14 @@ export function ImageLightbox({
           }}
         />
       )}
-      {!hasImage && snapshot.fallback !== undefined && (
-        <div className={css.fallback}>{snapshot.fallback}</div>
+      {!hasImage && (controlledUrl === null || snapshot.fallback !== undefined) && (
+        <div className={css.fallback}>
+          {controlledUrl === null ? (
+            <ImageLightboxRetry labels={snapshot.labels} onRetry={() => setAttempt((n) => n + 1)} />
+          ) : (
+            snapshot.fallback
+          )}
+        </div>
       )}
       {annotatable && !annotatorActive && (
         <button

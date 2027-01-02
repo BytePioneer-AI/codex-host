@@ -1,5 +1,6 @@
 /** Load the Session Import page only when the Import main panel is opened. */
 import { lazy, Suspense, type ReactNode } from "react";
+import { PanelPageFallback } from "./PanelPageFallback.tsx";
 import type { ImportPageProps } from "./ImportPage.tsx";
 
 const LoadedImportPage = lazy(async () => ({
@@ -14,7 +15,7 @@ export type LazyImportPageProps = ImportPageProps;
  */
 export function LazyImportPage(props: LazyImportPageProps): ReactNode {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<PanelPageFallback label={props.t("title")} />}>
       <LoadedImportPage {...props} />
     </Suspense>
   );

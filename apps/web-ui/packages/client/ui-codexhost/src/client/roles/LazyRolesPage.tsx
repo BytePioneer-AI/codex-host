@@ -1,5 +1,6 @@
 /** Load the Roles gallery and editor drawer only when the Roles main panel is opened. */
 import { lazy, Suspense, type ReactNode } from "react";
+import { PanelPageFallback } from "../PanelPageFallback.tsx";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { RolesPageFace } from "./RolesPage.tsx";
 
@@ -15,7 +16,7 @@ export type LazyRolesPageProps = RolesPageFace & PropsLocale<"codexhostRoles">;
  */
 export function LazyRolesPage(props: LazyRolesPageProps): ReactNode {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<PanelPageFallback label={props.t("title")} />}>
       <LoadedRolesPage {...props} />
     </Suspense>
   );

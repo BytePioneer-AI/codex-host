@@ -1,5 +1,6 @@
 /** Lazy-loaded wrapper for the global Artifacts library main panel. */
 import { lazy, Suspense, type ReactNode } from "react";
+import { PanelPageFallback } from "../../PanelPageFallback.tsx";
 import type { ArtifactsLibraryPageProps } from "./ArtifactsLibraryPage.tsx";
 
 const LoadedArtifactsLibraryPage = lazy(async () => ({
@@ -8,7 +9,7 @@ const LoadedArtifactsLibraryPage = lazy(async () => ({
 
 export function LazyArtifactsLibraryPage(props: ArtifactsLibraryPageProps): ReactNode {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<PanelPageFallback label={props.t("library.title")} />}>
       <LoadedArtifactsLibraryPage {...props} />
     </Suspense>
   );

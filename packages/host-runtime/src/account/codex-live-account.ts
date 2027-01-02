@@ -6,8 +6,8 @@ import { parseCodexAuthBytes } from "./codex-auth.js";
 interface LiveAccount {
   /** Identifies the file contents, so an unchanged file is not parsed again. */
   file: string;
-  /** Undefined when nobody is signed in or the file names no stable account. */
-  account: string | undefined;
+  /** Null without a file (signed out), undefined when the file names no stable account. */
+  account: string | null | undefined;
 }
 
 function readLiveAccount(authFile: string, known?: LiveAccount): LiveAccount | undefined {
@@ -19,8 +19,9 @@ function readLiveAccount(authFile: string, known?: LiveAccount): LiveAccount | u
     // Without these claims the slot ID follows the token and changes on every refresh.
     const stable = auth && (auth.kind === "api-key" || auth.sub || auth.accountId || auth.email);
     return { file, account: stable ? auth.slotId : undefined };
-  } catch {
-    // Missing, or read in the middle of a write: the next request looks again.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { file: "", account: null };
+    // Read in the middle of a write: the next request looks again.
     return undefined;
   }
 }
@@ -31,7 +32,7 @@ function readLiveAccount(authFile: string, known?: LiveAccount): LiveAccount | u
  */
 export class CodexLiveAccountWatch {
   readonly #authFile: string;
-  #started: string | undefined;
+  #started: string | null | undefined;
   #latest: LiveAccount | undefined;
 
   constructor(codexHome: string) {
@@ -49,8 +50,8 @@ export class CodexLiveAccountWatch {
     this.#latest = readLiveAccount(this.#authFile, this.#latest) ?? this.#latest;
     const account = this.#latest?.account;
     if (!account) return false;
-    // A sign-in through the running process itself: it knows this account already.
-    this.#started ??= account;
+    // The start could not tell the account, so there is nothing to compare with yet.
+    if (this.#started === undefined) this.#started = account;
     return this.#started !== account;
   }
 }

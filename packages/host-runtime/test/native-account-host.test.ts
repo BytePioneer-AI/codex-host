@@ -262,7 +262,7 @@ describe("local Codex read-only identity startup", () => {
   );
 
   it("replaces an idle backend after another program signed in to another account", async () => {
-    const first = nativeFixture();
+    const signedOut = nativeFixture();
     const local = await startLocal(true);
     const scope = local.officialRuntimeScope;
     const authFile = path.join(scope.permanentHome, "auth.json");
@@ -273,11 +273,14 @@ describe("local Codex read-only identity startup", () => {
       );
     const changes: unknown[] = [];
     local.subscribeCodexAuthChanged((event) => changes.push(event));
-    await signIn("account-a", "first");
     const client = new OfficialRuntimeClient({ scope, output: async () => {} });
     await client.initialize();
     await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
     await client.request("thread/start", {});
+    const first = nativeFixture();
+    await signIn("account-a", "first");
+    await client.request("thread/start", {});
+    expect(signedOut.stop).toHaveBeenCalledOnce();
 
     // Codex renews its own tokens in this file all the time.
     await signIn("account-a", "renewed token");
@@ -306,7 +309,7 @@ describe("local Codex read-only identity startup", () => {
     expect(second.start).toHaveBeenCalledOnce();
     expect(second.stop).not.toHaveBeenCalled();
     expect(second.requests.filter(({ method }) => method === "thread/start")).toHaveLength(2);
-    expect(changes).toEqual([{ liveChanged: true }]);
+    expect(changes).toEqual([{ liveChanged: true }, { liveChanged: true }]);
     client.close();
   });
 

@@ -165,7 +165,8 @@ function tickSelection(
 ): void {
   const toggles = entry.role === "menuitemcheckbox";
   const selected = entry.id === selectedId || selectedIds?.includes(entry.id) === true;
-  const picks = selectedId !== undefined || selectedIds !== undefined;
+  const picks =
+    entry.role === "menuitemradio" || selectedId !== undefined || selectedIds !== undefined;
   if (toggles || (picks && !selected)) triggerMobileHapticSelection();
 }
 

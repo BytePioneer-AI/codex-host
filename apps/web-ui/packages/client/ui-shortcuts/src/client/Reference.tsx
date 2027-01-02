@@ -461,12 +461,9 @@ export function ShortcutReference({
           key={toast.seq}
           text={toast.text}
           onDone={dismissToast}
-          icon={
-            <ShortcutIcon
-              kind={toast.error ? "error" : "success"}
-              className={toast.error ? css.toastError : css.toastSuccess}
-            />
-          }
+          {...(toast.error
+            ? { icon: <ShortcutIcon kind="error" className={css.toastError} /> }
+            : { tone: "success" as const })}
         />
       )}
     </>

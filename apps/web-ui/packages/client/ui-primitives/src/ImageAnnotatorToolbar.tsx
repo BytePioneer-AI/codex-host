@@ -402,7 +402,7 @@ export function ImageAnnotatorToolbar({
           {narrow ? (
             <>
               <div className={css.group} role="group" aria-label={labels.toolsGroupAria}>
-                {NARROW_PRIMARY_TOOLS.map(renderToolButton)}
+                {NARROW_PRIMARY_TOOLS.map((entry) => renderToolButton(entry))}
                 <button
                   ref={moreTriggerRef}
                   type="button"
@@ -430,7 +430,7 @@ export function ImageAnnotatorToolbar({
           ) : (
             <>
               <div className={css.group} role="group" aria-label={labels.toolsGroupAria}>
-                {TOOL_ORDER.map(renderToolButton)}
+                {TOOL_ORDER.map((entry) => renderToolButton(entry))}
               </div>
 
               <span className={css.separator} role="separator" aria-orientation="vertical" />

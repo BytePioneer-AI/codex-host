@@ -117,13 +117,6 @@
   .zoomDimSep {
     display: none;
   }
-
-  /* Status toasts sit below the second HUD row instead of on top of it. */
-  .statusRegion {
-    top: calc(
-      var(--dsh-windows-titlebar-height, 0px) + max(16px, env(safe-area-inset-top, 16px)) + 108px
-    );
-  }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -531,6 +524,15 @@
   display: none;
 }
 
+@media (max-width: 640px) {
+  /* Status toasts sit below the second HUD row instead of on top of it. */
+  .statusRegion {
+    top: calc(
+      var(--dsh-windows-titlebar-height, 0px) + max(16px, env(safe-area-inset-top, 16px)) + 108px
+    );
+  }
+}
+
 .statusToast {
   display: inline-flex;
   align-items: center;
@@ -580,32 +582,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .zoomHud,
-  .dockWrap,
-  .popover,
-  .statusToast {
-    animation: none;
-  }
-}
-
-@media (forced-colors: active) {
-  .zoomHud,
-  .toolbar,
-  .popover,
-  .statusToast {
-    border: 1px solid CanvasText;
-  }
-
-  .btn[aria-pressed="true"],
-  .btn[aria-expanded="true"],
-  .primaryBtn {
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-  }
-}
-
 /* "More" sheet holding low-frequency tools on narrow screens; only rendered below the dock breakpoint. */
 .moreSheet {
   display: flex;
@@ -617,7 +593,12 @@
   inline-size: 100%;
   padding: 6px;
   border-radius: var(--dsw-radius-lg);
-  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin, var(--dsw-alias-border-l2));
+  border: var(--dsw-hairline-width) solid
+    color-mix(
+      in srgb,
+      var(--dsw-alias-border-l2-darkmode-thin, var(--dsw-alias-border-l2)) 65%,
+      transparent
+    );
   background: color-mix(in srgb, var(--dsw-specific-input-major) 95%, transparent);
   box-shadow: var(--dsw-elevation-panel);
   backdrop-filter: blur(20px) saturate(160%);
@@ -625,10 +606,45 @@
   animation: annotator-pop-in var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
+@media (min-resolution: 2dppx) {
+  .moreSheet {
+    border-color: var(--dsw-alias-border-l2-darkmode-thin, var(--dsw-alias-border-l2));
+  }
+}
+
 .moreTrigger[data-more-active="true"] {
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, transparent);
   color: var(--dsw-alias-label-primary);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zoomHud,
+  .dockWrap,
+  .popover,
+  .moreSheet,
+  .statusToast {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .zoomHud,
+  .toolbar,
+  .popover,
+  .moreSheet,
+  .statusToast {
+    border: 1px solid CanvasText;
+  }
+
+  .btn[aria-pressed="true"],
+  .btn[aria-expanded="true"],
+  .moreTrigger[data-more-active="true"],
+  .primaryBtn {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
 }
 
 /* Narrow screens: two fixed dock rows with 44×44px hit areas; low-frequency tools live in the "more" sheet. */

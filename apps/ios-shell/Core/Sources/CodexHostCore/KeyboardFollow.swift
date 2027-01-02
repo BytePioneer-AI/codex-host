@@ -84,6 +84,29 @@ public struct KeyboardMotion: Equatable, Sendable {
         }
 
         var endsAt: Double { startedAt + duration }
+
+        /// Match the monotone fallback curve to a position already on screen.
+        /// The endpoints can be model-layer values, so only an intermediate position counts.
+        public func matchingVisibleOffset(_ visibleOffset: Double, at time: Double) -> Self? {
+            guard duration.isFinite, duration > 0, offset.isFinite,
+                  time.isFinite, abs(offset - visibleOffset) >= 1 else { return nil }
+            let remaining = visibleOffset / offset
+            guard remaining > 0, remaining < 1 else { return nil }
+            let progress = 1 - remaining
+            var lower = 0.0
+            var upper = duration
+            for _ in 0..<16 {
+                let middle = (lower + upper) / 2
+                if curve.progress(at: middle, duration: duration) < progress {
+                    lower = middle
+                } else {
+                    upper = middle
+                }
+            }
+            var aligned = self
+            aligned.startedAt = time - (lower + upper) / 2
+            return aligned
+        }
     }
 
     public let target: Double

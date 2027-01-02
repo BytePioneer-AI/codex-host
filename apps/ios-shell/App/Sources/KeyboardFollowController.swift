@@ -208,18 +208,21 @@ final class KeyboardFollowController: NSObject {
         guard state.phase == .moving, state.generation == generation else { return }
         let now = CACurrentMediaTime()
         var animations = tracker.keyboardAnimations
-        if animations.contains(where: { $0.startedAt == 0 }) {
-            guard now >= deadline else {
+        let waitingForClock = animations.contains(where: { $0.startedAt == 0 })
+        if waitingForClock || animations.isEmpty {
+            // The keyboard can be moving before the tracker's animation publishes a begin time.
+            if let visible = assumed.matchingVisibleOffset(visibleInset - state.target, at: now) {
+                animations = [visible]
+            } else if waitingForClock && now < deadline {
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(4)) { [weak self] in
                     self?.announceStart(of: generation, assuming: assumed, deadline: deadline)
                 }
                 return
+            } else {
+                var fallback = assumed
+                fallback.startedAt = now
+                animations = [fallback]
             }
-            animations = []
-        }
-        if animations.isEmpty {
-            animations = [assumed]
-            animations[0].startedAt = now
         }
         let motion = KeyboardMotion(target: state.target, animations: animations)
         let remaining = max(0, (motion.endsAt ?? now) - now)

@@ -99,6 +99,18 @@ struct KeyboardFollowTests {
         #expect(turned.inset(at: 0.49) == 0)
     }
 
+    @Test func fallbackStartsFromWhereTheKeyboardAlreadyIs() throws {
+        let fallback = KeyboardMotion.Animation(offset: 329, startedAt: 0, duration: 0.3833, curve: .keyboardDefault)
+        let now = 10.0
+        let aligned = try #require(fallback.matchingVisibleOffset(180, at: now))
+        let motion = KeyboardMotion(target: 0, animations: [aligned])
+        #expect(aligned.startedAt < now)
+        #expect(abs(motion.inset(at: now) - 180) < 0.1)
+        #expect(motion.inset(at: now + 0.016) < 180)
+        #expect(fallback.matchingVisibleOffset(329, at: now) == nil)
+        #expect(fallback.matchingVisibleOffset(0, at: now) == nil)
+    }
+
     @Test func readsSpringsOfEveryDampingAndBezierCurves() {
         for damping in [20.0, 47.1, 90.0] {
             let curve = KeyboardCurve.spring(mass: 1, stiffness: 555, damping: damping, velocity: 0)

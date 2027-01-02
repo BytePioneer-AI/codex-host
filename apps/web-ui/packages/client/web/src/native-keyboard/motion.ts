@@ -21,8 +21,8 @@ export interface KeyboardTravel {
   readonly ratio: number;
 }
 
-/** How long a late start takes to catch up with the keyboard. */
-const CATCH_UP_MS = 90;
+/** Ease out the bridge's initial offset over roughly two 60 Hz frames. */
+const CATCH_UP_MS = 34;
 
 /** The element's vertical offset with the keyboard at `inset`. */
 export function offsetAt(travel: KeyboardTravel, inset: number): number {

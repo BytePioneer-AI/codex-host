@@ -34,4 +34,12 @@ describe("native keyboard motion", () => {
   it("jumps to the end when the motion is already over", () => {
     expect(remainingOffsets(opening, travel, 0, 400)).toEqual({ duration: 0, offsets: [-300] });
   });
+
+  it("absorbs the start delay by the first 40ms of a closing motion", () => {
+    const closing = { ...opening, insets: Array.from({ length: 13 }, (_, i) => 300 - i * 25) };
+    const { duration, offsets } = remainingOffsets(closing, travel, -300, 60);
+    expect(duration).toBe(240);
+    expect(offsets[0]).toBe(-300);
+    expect(offsets[2]).toBeCloseTo(-insetAt(closing, 100));
+  });
 });

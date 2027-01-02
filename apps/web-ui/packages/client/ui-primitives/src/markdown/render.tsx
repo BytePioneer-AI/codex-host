@@ -18,8 +18,17 @@
  * may add node types this renderer has no mapping for.
  */
 
-import { Fragment, createElement, useCallback, useRef, useState } from "react";
-import type { Key, ReactNode } from "react";
+import {
+  Fragment,
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
+import type { Key, ReactNode, SyntheticEvent } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type * as Md from "mdast";
 import type {} from "mdast-util-math";
@@ -811,6 +820,27 @@ function singleInlineCodeValue(children: Md.PhrasingContent[]): string | undefin
   return only.value.replace(/\r?\n|\r/g, " ");
 }
 
+function containsImage(node: Md.RootContent): boolean {
+  return (
+    node.type === "image" ||
+    node.type === "imageReference" ||
+    ("children" in node && node.children.some(containsImage))
+  );
+}
+
+// Keep retries outside the navigation target, including for mixed text/image links.
+const ImageRetryTarget = createContext<HTMLSpanElement | null>(null);
+
+function ImageLink({ children }: { children: ReactNode }): ReactNode {
+  const [target, setTarget] = useState<HTMLSpanElement | null>(null);
+  return (
+    <ImageRetryTarget.Provider value={target}>
+      {children}
+      <span ref={setTarget} />
+    </ImageRetryTarget.Provider>
+  );
+}
+
 function renderLinkNode(
   url: string,
   children: Md.PhrasingContent[],
@@ -825,13 +855,14 @@ function renderLinkNode(
       );
     }
   }
-  return renderAnchor(
+  const anchor = renderAnchor(
     url,
     renderChildren(children, { ...context, inLink: true }),
     key,
     !anchorWrapsOnlyImages(children),
     context.streaming,
   );
+  return children.some(containsImage) ? <ImageLink key={key}>{anchor}</ImageLink> : anchor;
 }
 
 /** Owner-resolved or allowlisted anchor; unsupported destinations retain only their label. */
@@ -1072,8 +1103,8 @@ function MarkdownImage({
       cacheBustable={source.cacheBustable}
       alt={alt}
       destination={destination}
-      preview={inLink ? undefined : fileImages}
-      standalone={standalone}
+      inLink={inLink}
+      standalone={standalone && !inLink}
     />
   );
 }
@@ -1126,16 +1157,20 @@ function LoadedMarkdownImage({
   cacheBustable,
   alt,
   destination,
-  preview,
+  inLink,
   standalone,
 }: {
   src: string;
   cacheBustable: boolean;
   alt: string;
   destination: string;
-  preview: ReturnType<typeof useMarkdownDelegate>["fileImages"];
+  inLink: boolean;
   standalone: boolean;
 }): ReactNode {
+  const { fileImages } = useMarkdownDelegate();
+  const labels = fileImages?.labels;
+  const preview = inLink ? undefined : fileImages;
+  const retryTarget = useContext(ImageRetryTarget);
   const [failed, setFailed] = useState(false);
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
   const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
@@ -1188,18 +1223,34 @@ function LoadedMarkdownImage({
   const close = useCallback(() => {
     setOpen(false);
   }, []);
-  if (failed)
+  if (failed) {
+    // Portal events still bubble through the React link, including file-link shortcuts.
+    const stopLinkEvent = (event: SyntheticEvent) => {
+      if (inLink) event.stopPropagation();
+    };
+    const action = labels?.retry && (
+      <Button
+        variant="outline"
+        className={css.imageRetry}
+        aria-label={inLink && alt ? `${labels.retry} ${alt}` : undefined}
+        onKeyDown={stopLinkEvent}
+        onContextMenu={stopLinkEvent}
+        onClick={(event) => {
+          stopLinkEvent(event);
+          retry();
+        }}
+      >
+        {labels.retry}
+      </Button>
+    );
     return (
       <span className={css.imageAlt}>
-        {preview === undefined ? "" : `${preview.labels.failed} · `}
+        {labels && `${labels.failed} · `}
         {alt || destination}
-        {preview?.labels.retry && (
-          <Button variant="outline" className={css.imageRetry} onClick={retry}>
-            {preview.labels.retry}
-          </Button>
-        )}
+        {inLink ? retryTarget && createPortal(action, retryTarget) : action}
       </span>
     );
+  }
   const img = (
     <img
       key={displaySrc}
@@ -1213,13 +1264,14 @@ function LoadedMarkdownImage({
     />
   );
   const placeholder = loading && (
-    <InlineImageLoading label={preview?.labels.loading ?? alt} compact={preview === undefined} />
+    <InlineImageLoading label={labels?.loading ?? alt} compact={!standalone || !preview} />
   );
+  const inline = !standalone && clsx(css.imageInline, loading && css.imageInlineLoading);
   if (preview === undefined) {
     return (
       <span
         ref={observeRef}
-        className={clsx(css.imageFrame, loading && css.imageFrameLoading)}
+        className={clsx(css.imageFrame, inline, standalone && loading && css.imageFrameLoading)}
         aria-busy={loading || undefined}
       >
         {placeholder}
@@ -1235,7 +1287,8 @@ function LoadedMarkdownImage({
         className={clsx(
           css.imageButton,
           standalone && css.imageButtonStandalone,
-          loading && css.imageButtonLoading,
+          inline,
+          standalone && loading && css.imageButtonLoading,
         )}
         title={loading ? preview.labels.loading : preview.labels.open}
         aria-label={

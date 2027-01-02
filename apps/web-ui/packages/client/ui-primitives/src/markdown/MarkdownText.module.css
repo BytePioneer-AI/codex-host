@@ -652,17 +652,13 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: min(100%, 220px);
-  height: 148px;
+  width: min(100%, 240px);
+  height: 160px;
   overflow: hidden;
   box-sizing: border-box;
   border: 0;
   background: var(--dsw-alias-bg-skeleton);
   cursor: default;
-}
-.imageButtonStandalone.imageButtonLoading {
-  width: min(100%, 240px);
-  height: 160px;
 }
 .imageFrame {
   display: block;
@@ -680,6 +676,19 @@
   border: 0;
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-skeleton);
+}
+.imageInline {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 0;
+}
+.imageInlineLoading {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-sm);
+  cursor: default;
 }
 .imageRetry {
   margin-inline-start: 8px;

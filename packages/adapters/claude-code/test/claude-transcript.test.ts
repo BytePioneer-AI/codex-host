@@ -414,6 +414,22 @@ describe("Claude native title reader", () => {
       ],
       "旧版摘要",
     ],
+    [
+      "ai-title over a later legacy summary",
+      [
+        { type: "ai-title", aiTitle: "Generated title", sessionId: "session-1" },
+        { type: "summary", summary: "旧版摘要", leafUuid: "user-1" },
+      ],
+      "Generated title",
+    ],
+    [
+      "an earlier legacy summary when a later ai-title is blank",
+      [
+        { type: "summary", summary: "旧版摘要", leafUuid: "user-1" },
+        { type: "ai-title", aiTitle: "   ", sessionId: "session-1" },
+      ],
+      "旧版摘要",
+    ],
   ])("publishes %s", async (_label, records, expected) => {
     const { input } = await transcriptFixture(
       records.map((entry) => JSON.stringify(entry)).join("\n"),

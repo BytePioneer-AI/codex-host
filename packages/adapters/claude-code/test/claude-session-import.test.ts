@@ -135,6 +135,29 @@ describe("Claude Code native Session import discovery", () => {
     expect(await f.index().list(f.signal())).toMatchObject([
       { candidate: { title: "Visible prompt" } },
     ]);
+
+    const idAiOverSummary = "22222222-2222-4222-8222-222222222222";
+    await f.save(
+      [
+        ...f.entries(idAiOverSummary),
+        { type: "ai-title", aiTitle: "Generated title", sessionId: idAiOverSummary },
+        { type: "summary", summary: "Legacy summary", leafUuid: "user-1" },
+      ],
+      idAiOverSummary,
+    );
+    const idSummaryOverBlankAi = "33333333-3333-4333-8333-333333333333";
+    await f.save(
+      [
+        ...f.entries(idSummaryOverBlankAi),
+        { type: "summary", summary: "Legacy summary", leafUuid: "user-1" },
+        { type: "ai-title", aiTitle: "   ", sessionId: idSummaryOverBlankAi },
+      ],
+      idSummaryOverBlankAi,
+    );
+    const listed = await f.index().list(f.signal());
+    const titles = new Map(listed.map((s) => [s.candidate.nativeSessionId, s.candidate.title]));
+    expect(titles.get(idAiOverSummary)).toBe("Generated title");
+    expect(titles.get(idSummaryOverBlankAi)).toBe("Legacy summary");
   });
 
   it("does not use Claude local-command metadata as a fallback title", async () => {

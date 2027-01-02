@@ -2,21 +2,20 @@
    only, so pointer devices never see them. */
 
 .rows :global([data-touch-pressing]) {
-  transform: scale(0.97);
+  transform: scale(var(--dsw-press-scale));
   /* A tap or the start of a scroll ends within the delay, so only a hold shrinks. */
   transition: transform var(--dsw-duration-slow) var(--dsw-ease-out) var(--dsw-duration-fast);
 }
 
 /* The lifted source floats above the list and settles back when released. */
 .rows :global(:is([data-touch-dragging], [data-sidebar-order-dragging] [data-row-key])) {
+  /* ui-style-allow: one-off lift size with no shared token */
   transform: scale(1.02);
 }
 
 @media (hover: none) and (pointer: coarse) {
   .rows :global([data-row-key]:not([data-touch-pressing])) {
-    transition:
-      transform var(--dsw-duration-slow) var(--dsw-ease-snappy),
-      box-shadow var(--dsw-duration-slow) var(--dsw-ease-snappy);
+    transition: transform var(--dsw-duration-slow) var(--dsw-ease-snappy);
   }
 
   .menu.menu :global([role^="menuitem"]) {

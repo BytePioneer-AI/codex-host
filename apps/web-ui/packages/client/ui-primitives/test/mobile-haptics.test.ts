@@ -1,15 +1,16 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  triggerMobileHapticImpact,
-  triggerMobileHapticNotification,
-  triggerMobileHapticSelection,
-  type MobileHapticsBridge,
-} from "../src/mobile-haptics.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MobileHapticsBridge } from "../src/mobile-haptics.ts";
 
 describe("mobile-haptics", () => {
   const originalWindow = globalThis.window;
 
+  beforeEach(() => {
+    vi.resetModules();
+    vi.spyOn(performance, "now").mockReturnValue(10_000);
+  });
+
   afterEach(() => {
+    vi.restoreAllMocks();
     if (originalWindow === undefined) {
       Reflect.deleteProperty(globalThis, "window");
     } else {
@@ -21,6 +22,10 @@ describe("mobile-haptics", () => {
     }
   });
 
+  async function loadMobileHaptics(): Promise<typeof import("../src/mobile-haptics.ts")> {
+    return import("../src/mobile-haptics.ts");
+  }
+
   function installWindow(bridge?: MobileHapticsBridge | undefined): void {
     Object.defineProperty(globalThis, "window", {
       value: bridge === undefined ? {} : { __codexhostMobileHaptics: bridge },
@@ -29,7 +34,13 @@ describe("mobile-haptics", () => {
     });
   }
 
-  it("silently no-ops when window or the native haptics bridge is absent", () => {
+  it("silently no-ops when window or the native haptics bridge is absent", async () => {
+    const {
+      triggerMobileHapticImpact,
+      triggerMobileHapticNotification,
+      triggerMobileHapticSelection,
+    } = await loadMobileHaptics();
+
     Reflect.deleteProperty(globalThis, "window");
     expect(() => triggerMobileHapticImpact("medium")).not.toThrow();
     expect(() => triggerMobileHapticSelection()).not.toThrow();
@@ -41,11 +52,16 @@ describe("mobile-haptics", () => {
     expect(() => triggerMobileHapticNotification("warning")).not.toThrow();
   });
 
-  it("forwards impact, selection, and notification calls to the v1 native bridge", () => {
+  it("forwards impact, selection, and notification calls to the v1 native bridge", async () => {
     const impact = vi.fn();
     const selection = vi.fn();
     const notification = vi.fn();
     installWindow({ version: 1, impact, selection, notification });
+    const {
+      triggerMobileHapticImpact,
+      triggerMobileHapticNotification,
+      triggerMobileHapticSelection,
+    } = await loadMobileHaptics();
 
     triggerMobileHapticImpact();
     triggerMobileHapticImpact("medium");
@@ -62,11 +78,13 @@ describe("mobile-haptics", () => {
     expect(notification).toHaveBeenNthCalledWith(2, "success");
   });
 
-  it("feels a result once when its control and its toast both report it", () => {
-    const now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+  it("feels a result once when its control and its toast both report it", async () => {
+    const now = vi.spyOn(performance, "now");
     const notification = vi.fn();
     installWindow({ version: 1, impact: vi.fn(), selection: vi.fn(), notification });
+    const { triggerMobileHapticNotification } = await loadMobileHaptics();
 
+    now.mockReturnValue(10_000);
     triggerMobileHapticNotification("success");
     triggerMobileHapticNotification("success");
     expect(notification).toHaveBeenCalledTimes(1);
@@ -75,25 +93,29 @@ describe("mobile-haptics", () => {
     triggerMobileHapticNotification("success");
     triggerMobileHapticNotification("error");
     expect(notification.mock.calls).toEqual([["success"], ["success"], ["error"]]);
-    now.mockRestore();
   });
 
-  it("swallows errors thrown by a broken native bridge", () => {
-    installWindow({
-      version: 1,
-      impact: () => {
-        throw new Error("bridge impact error");
-      },
-      selection: () => {
-        throw new Error("bridge selection error");
-      },
-      notification: () => {
-        throw new Error("bridge notification error");
-      },
+  it("swallows errors thrown by a broken native bridge", async () => {
+    const impact = vi.fn(() => {
+      throw new Error("bridge impact error");
     });
+    const selection = vi.fn(() => {
+      throw new Error("bridge selection error");
+    });
+    const notification = vi.fn(() => {
+      throw new Error("bridge notification error");
+    });
+    installWindow({ version: 1, impact, selection, notification });
+    const {
+      triggerMobileHapticImpact,
+      triggerMobileHapticNotification,
+      triggerMobileHapticSelection,
+    } = await loadMobileHaptics();
 
     expect(() => triggerMobileHapticImpact("light")).not.toThrow();
     expect(() => triggerMobileHapticSelection()).not.toThrow();
     expect(() => triggerMobileHapticNotification("error")).not.toThrow();
+    expect(notification).toHaveBeenCalledTimes(1);
+    expect(notification).toHaveBeenCalledWith("error");
   });
 });

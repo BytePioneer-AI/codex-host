@@ -5,9 +5,13 @@ import type {
   IntegrationOAuthMethod,
   OpenCodeClient,
 } from "@opencode/client";
-import type { HarnessAuthCapability } from "@codexhost/harness-adapter";
 import {
-  harnessAuthStatusSchema,
+  authErrorFields,
+  SanitizedAuthError,
+  type HarnessAuthCapability,
+} from "@codexhost/harness-adapter";
+import {
+  harnessAdapterAuthStatusSchema,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
   type HarnessAuthField,
@@ -61,6 +65,7 @@ export interface OpenCodeV2AuthOptions {
 
 interface ActiveOAuthLogin {
   loginId: string;
+  redactionSecrets: string[];
   integrationID: string;
   methodId: string;
   primitive: "browser-oauth" | "device-code";
@@ -110,17 +115,13 @@ function extractUserCode(instructions: string | undefined): string | undefined {
   return undefined;
 }
 
-function sanitizeErrorMessage(error: unknown, fallback: string): string {
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "object" && error !== null && "message" in error
-        ? String((error as { message: unknown }).message)
-        : typeof error === "string"
-          ? error
-          : "";
-  const cleaned = raw.replace(/\s+/gu, " ").trim();
-  return clampString(cleaned || fallback, 1024);
+function loginError(
+  error: unknown,
+  fallback: string,
+  params?: HarnessAuthParams,
+  extraSecrets: readonly string[] = [],
+): SanitizedAuthError {
+  return new SanitizedAuthError(error, { fallback, params, extraSecrets, maxLength: 1024 });
 }
 
 function integrationPriority(integration: IntegrationInfo): number {
@@ -270,7 +271,7 @@ export function mapOpenCodeIntegrationsToStatus(
   integrations: readonly IntegrationInfo[],
   activatedByIntegration: ReadonlyMap<string, string>,
   activeLogin?: HarnessAuthActiveLogin,
-  error?: string,
+  error?: string | SanitizedAuthError,
 ): HarnessAuthStatus {
   const sorted = sortIntegrations(integrations);
   const accounts: HarnessAuthAccount[] = [];
@@ -376,7 +377,7 @@ export function mapOpenCodeIntegrationsToStatus(
 
   const activeAccount = accounts.find((account) => account.active) ?? accounts[0];
 
-  return harnessAuthStatusSchema.parse({
+  return harnessAdapterAuthStatusSchema.parse({
     harnessId,
     mode: "coexistence",
     authenticated: accounts.length > 0,
@@ -384,7 +385,7 @@ export function mapOpenCodeIntegrationsToStatus(
     accounts,
     methods,
     ...(activeLogin ? { activeLogin } : {}),
-    ...(error ? { error: clampString(error, 1024) } : {}),
+    ...authErrorFields(error),
   });
 }
 
@@ -408,7 +409,7 @@ function extractAnswerPayload(
 function buildActiveLoginSnapshot(
   active: ActiveOAuthLogin,
   state: HarnessAuthActiveLogin["state"],
-  error?: string,
+  error?: string | SanitizedAuthError,
 ): HarnessAuthActiveLogin {
   return {
     loginId: active.loginId,
@@ -420,7 +421,7 @@ function buildActiveLoginSnapshot(
     ...(active.mode === "code" ? { canSubmitCode: true } : {}),
     ...(active.instructions ? { instructions: active.instructions } : {}),
     ...(active.expiresAt ? { expiresAt: active.expiresAt } : {}),
-    ...(error ? { error: clampString(error, 1024) } : {}),
+    ...(error ? { error: typeof error === "string" ? error : error.message } : {}),
   };
 }
 
@@ -440,10 +441,13 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
   const activatedByIntegration = new Map<string, string>();
   const credentialToIntegration = new Map<string, string>();
 
-  const releaseActiveLogin = async (options?: { cancelRemote?: boolean }): Promise<void> => {
-    const current = activeLogin;
-    if (!current) return;
+  const releaseLogin = async (
+    current: ActiveOAuthLogin | null,
+    options?: { cancelRemote?: boolean },
+  ): Promise<void> => {
+    if (!current || current !== activeLogin) return;
     activeLogin = null;
+    current.redactionSecrets = [];
     clearTimeout(current.timer);
     if (options?.cancelRemote) {
       await current.client.integration.oauth
@@ -479,7 +483,12 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
   /** Uses the kept-alive OAuth connection when present, otherwise a transient connection. */
   const withClient = async <T>(run: (client: OpenCodeClient) => Promise<T>): Promise<T> => {
     if (activeLogin) {
-      return run(activeLogin.client);
+      const { client, redactionSecrets } = activeLogin;
+      try {
+        return await run(client);
+      } catch (error) {
+        throw new SanitizedAuthError(error, { extraSecrets: redactionSecrets });
+      }
     }
     const { connection, client } = await openReadyConnection();
     try {
@@ -493,7 +502,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
   const readStatusWithClient = async (
     client: OpenCodeClient,
     loginSnapshot?: HarnessAuthActiveLogin,
-    error?: string,
+    error?: string | SanitizedAuthError,
   ): Promise<HarnessAuthStatus> => {
     const { data: integrations } = await client.integration.list({ location });
     credentialToIntegration.clear();
@@ -512,14 +521,14 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
     );
   };
 
-  const fallbackStatus = (error: string): HarnessAuthStatus =>
-    harnessAuthStatusSchema.parse({
+  const fallbackStatus = (error: string | SanitizedAuthError): HarnessAuthStatus =>
+    harnessAdapterAuthStatusSchema.parse({
       harnessId,
       mode: "coexistence",
       authenticated: false,
       accounts: [],
       methods: [],
-      error: clampString(error, 1024),
+      ...authErrorFields(error),
     });
 
   return {
@@ -575,7 +584,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
               return readStatusWithClient(
                 client,
                 undefined,
-                sanitizeErrorMessage(error, "Failed to save OpenCode API key"),
+                loginError(error, "Failed to save OpenCode API key", params),
               );
             }
           });
@@ -597,7 +606,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
           }
 
           const startGen = ++oauthStartGeneration;
-          await releaseActiveLogin({ cancelRemote: true });
+          await releaseLogin(activeLogin, { cancelRemote: true });
           if (disposed) return fallbackStatus("OpenCode Adapter is closed");
           if (startGen !== oauthStartGeneration) {
             return withClient((client) =>
@@ -614,7 +623,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
             ({ connection, client } = await openReadyConnection());
           } catch (error) {
             return fallbackStatus(
-              sanitizeErrorMessage(error, "Failed to start OpenCode OAuth sign-in"),
+              loginError(error, "Failed to start OpenCode OAuth sign-in", params),
             );
           }
 
@@ -675,6 +684,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
 
             const session: ActiveOAuthLogin = {
               loginId: clampString(attempt.attemptID, 256),
+              redactionSecrets: Object.values(params.secrets ?? {}),
               integrationID,
               methodId,
               primitive: userCode && attempt.mode === "auto" ? "device-code" : "browser-oauth",
@@ -687,7 +697,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
               client,
               timer: setTimeout(() => {
                 if (activeLogin === session) {
-                  void releaseActiveLogin({ cancelRemote: true });
+                  void releaseLogin(activeLogin, { cancelRemote: true });
                 } else {
                   void session.connection.close().catch(() => undefined);
                 }
@@ -701,10 +711,11 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
             return await readStatusWithClient(client, buildActiveLoginSnapshot(session, "waiting"));
           } catch (error) {
             if (createdSession) {
+              createdSession.redactionSecrets = [];
               clearTimeout(createdSession.timer);
               if (activeLogin === createdSession) activeLogin = null;
             }
-            const message = sanitizeErrorMessage(error, "Failed to start OpenCode OAuth sign-in");
+            const message = loginError(error, "Failed to start OpenCode OAuth sign-in", params);
             const status = disposed
               ? fallbackStatus("OpenCode Adapter is closed")
               : await readStatusWithClient(client, undefined, message).catch(() =>
@@ -737,6 +748,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
           );
         }
 
+        const secrets = current.redactionSecrets;
         try {
           const { data: attemptStatus } = await current.client.integration.oauth.status({
             integrationID: current.integrationID,
@@ -757,29 +769,34 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
               current.client,
               buildActiveLoginSnapshot(current, "succeeded"),
             );
-            await releaseActiveLogin();
+            await releaseLogin(current);
             return status;
           }
 
           const failureMessage =
             attemptStatus.status === "failed"
-              ? sanitizeErrorMessage(attemptStatus.message, "OpenCode OAuth sign-in failed")
+              ? loginError(attemptStatus.message, "OpenCode OAuth sign-in failed", params, secrets)
               : "OpenCode OAuth sign-in expired";
           const status = await readStatusWithClient(
             current.client,
             buildActiveLoginSnapshot(current, "failed", failureMessage),
             failureMessage,
           );
-          await releaseActiveLogin();
+          await releaseLogin(current);
           return status;
         } catch (error) {
-          const message = sanitizeErrorMessage(error, "Failed to check OpenCode OAuth status");
+          const message = loginError(
+            error,
+            "Failed to check OpenCode OAuth status",
+            params,
+            secrets,
+          );
           const status = await readStatusWithClient(
             current.client,
             buildActiveLoginSnapshot(current, "failed", message),
             message,
           ).catch(() => fallbackStatus(message));
-          await releaseActiveLogin();
+          await releaseLogin(current);
           return status;
         }
       }
@@ -796,6 +813,8 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
           );
         }
 
+        const secrets = current.redactionSecrets;
+        secrets.push(params.input);
         try {
           await current.client.integration.oauth.complete({
             integrationID: current.integrationID,
@@ -808,15 +827,20 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
             current.client,
             buildActiveLoginSnapshot(current, "succeeded"),
           );
-          await releaseActiveLogin();
+          await releaseLogin(current);
           return status;
         } catch (error) {
-          const message = sanitizeErrorMessage(error, "Failed to complete OpenCode OAuth sign-in");
+          const message = loginError(
+            error,
+            "Failed to complete OpenCode OAuth sign-in",
+            params,
+            secrets,
+          );
           return readStatusWithClient(
             current.client,
             buildActiveLoginSnapshot(current, "waiting", message),
             message,
-          );
+          ).catch(() => fallbackStatus(message));
         }
       }
 
@@ -831,7 +855,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
             })
             .catch(() => undefined);
           const status = await readStatusWithClient(current.client).catch(() => undefined);
-          await releaseActiveLogin();
+          await releaseLogin(current);
           if (status) return status;
         }
         return withClient((client) =>
@@ -878,7 +902,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
             return readStatusWithClient(
               client,
               activeLogin ? buildActiveLoginSnapshot(activeLogin, "waiting") : undefined,
-              sanitizeErrorMessage(error, "Failed to remove OpenCode credential"),
+              loginError(error, "Failed to remove OpenCode credential"),
             );
           }
         });
@@ -911,7 +935,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
           return readStatusWithClient(
             client,
             activeLogin ? buildActiveLoginSnapshot(activeLogin, "waiting") : undefined,
-            sanitizeErrorMessage(error, "Failed to activate OpenCode credential"),
+            loginError(error, "Failed to activate OpenCode credential"),
           );
         }
       });
@@ -920,7 +944,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
     async dispose(): Promise<void> {
       disposed = true;
       oauthStartGeneration += 1;
-      await releaseActiveLogin({ cancelRemote: true });
+      await releaseLogin(activeLogin, { cancelRemote: true });
       const inFlight = [...pendingConnections];
       pendingConnections.clear();
       await Promise.all(inFlight.map((conn) => conn.close().catch(() => undefined)));

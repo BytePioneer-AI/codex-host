@@ -20,7 +20,7 @@ import {
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessAuthParams,
-  type HarnessAuthStatus,
+  type HarnessAdapterAuthStatus,
   type HarnessId,
 } from "@codexhost/shared-contracts";
 
@@ -46,7 +46,7 @@ export interface HarnessAuthPreflightResult {
 
 /** Optional native authentication and local Account slot management capability on a HarnessAdapter. */
 export interface HarnessAuthCapability {
-  handle(params: HarnessAuthParams): Promise<HarnessAuthStatus>;
+  handle(params: HarnessAuthParams): Promise<HarnessAdapterAuthStatus>;
   /**
    * Optional precondition check run by the Host before interrupting active Turns and releasing
    * Sessions for a credential-mutating action. Reject to abort before tearing down live Turns.

@@ -6,12 +6,13 @@ import { randomUUID } from "node:crypto";
 import {
   createAuthSlotStore,
   parseHarnessAccountCredits,
+  SanitizedAuthError,
   type AuthSlotMetadata,
   type AuthSlotStore,
   type HarnessAuthCapability,
 } from "@codexhost/harness-adapter";
 import {
-  harnessAuthStatusSchema,
+  harnessAdapterAuthStatusSchema,
   harnessIdSchema,
   type AccountCreditsSnapshot,
   type HarnessAuthAccount,
@@ -35,6 +36,7 @@ import {
 } from "./browser-login.js";
 import {
   DEFAULT_MUSE_ORIGIN,
+  MuseVerificationNetworkError,
   type MuseControlPlane,
   type MuseSessionProfile,
 } from "./control-plane.js";
@@ -88,8 +90,8 @@ export interface MuseAuthOptions {
 interface ActiveBrowserLogin extends MuseLoginTarget {
   readonly loginId: string;
   state: HarnessAuthActiveLogin["state"];
-  error?: string | undefined;
-  cancelled: boolean;
+  error?: SanitizedAuthError;
+  readonly controller: AbortController;
   session?: MuseBrowserLoginSession | undefined;
   pollTimer?: ReturnType<typeof setInterval> | undefined;
   timeoutTimer?: ReturnType<typeof setTimeout> | undefined;
@@ -199,7 +201,11 @@ export class MuseAuthCapability implements HarnessAuthCapability {
   #interactiveDiscoveryExhausted = false;
   #autoDiscoveryInFlight: Promise<MuseSlotCredential | null> | null = null;
   #lastLocalBrowserRejection: { browser: string; reason: string } | null = null;
-  #disposed = false;
+  readonly #disposeController = new AbortController();
+
+  get #disposed(): boolean {
+    return this.#disposeController.signal.aborted;
+  }
 
   constructor(options: MuseAuthOptions) {
     this.#cp = options.controlPlane;
@@ -248,6 +254,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     options?: MuseLoginTarget & {
       force?: boolean | undefined;
       allowInteractiveKeychain?: boolean | undefined;
+      reportNetworkFailure?: boolean;
     },
   ): Promise<MuseSlotCredential | null> {
     if (this.#disposed) return null;
@@ -278,7 +285,10 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         for await (const candidate of iterLocalBrowserCookieCandidates(discoveryOptions)) {
           if (this.#disposed) return null;
           try {
-            const profile = await this.#cp.verifyCookies(candidate.cookieHeader);
+            const profile = await this.#cp.verifyCookies(
+              candidate.cookieHeader,
+              this.#disposeController.signal,
+            );
             if (this.#disposed) return null;
             await this.#persistVerifiedAccount({
               cookies: candidate.cookies,
@@ -295,7 +305,13 @@ export class MuseAuthCapability implements HarnessAuthCapability {
             this.#lastLocalBrowserRejection = null;
             return await this.getActiveCredential();
           } catch (error) {
-            if (error instanceof MuseLoginTargetChangedError) throw error;
+            if (this.#disposed) return null;
+            if (
+              error instanceof MuseLoginTargetChangedError ||
+              error instanceof MuseVerificationNetworkError
+            ) {
+              throw error;
+            }
             const rawReason = error instanceof Error ? error.message : "verification failed";
             const sanitizedReason = sanitizeMuseDiagnostic(rawReason, [
               candidate.cookieHeader,
@@ -310,7 +326,10 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         }
       } catch (error) {
         if (error instanceof MuseLoginTargetChangedError) throw error;
-        // Discovery failures otherwise fall back to sign-in.
+        if (options?.reportNetworkFailure && error instanceof MuseVerificationNetworkError) {
+          throw error;
+        }
+        // Passive discovery failures otherwise fall back to sign-in.
       }
       if (allowInteractiveKeychain) {
         this.#interactiveDiscoveryExhausted = true;
@@ -431,8 +450,6 @@ export class MuseAuthCapability implements HarnessAuthCapability {
   }
 
   async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
-    const submittedSecrets =
-      params.action === "loginStart" && params.secrets ? Object.values(params.secrets) : [];
     try {
       switch (params.action) {
         case "status":
@@ -452,20 +469,20 @@ export class MuseAuthCapability implements HarnessAuthCapability {
           return await this.#logout(params.accountId);
       }
     } catch (error) {
-      const message = sanitizeMuseDiagnostic(
-        error instanceof Error ? error.message : "Meta Muse authentication failed",
-        submittedSecrets,
-      );
-      throw new Error(message || "Meta Muse authentication failed");
+      throw new SanitizedAuthError(error, {
+        params,
+        redact: sanitizeMuseDiagnostic,
+        fallback: "Meta Muse authentication failed",
+      });
     }
   }
 
   async dispose(): Promise<void> {
-    this.#disposed = true;
+    this.#disposeController.abort();
     await this.#cancelBrowserLogin();
   }
 
-  async #buildStatus(loginOverride?: HarnessAuthActiveLogin): Promise<HarnessAuthStatus> {
+  async #buildStatus(loginOverride?: ActiveBrowserLogin): Promise<HarnessAuthStatus> {
     const index = this.#store
       ? await this.#store.readIndex()
       : { schemaVersion: 1 as const, slots: [] };
@@ -497,18 +514,19 @@ export class MuseAuthCapability implements HarnessAuthCapability {
       loginOverride ??
       (this.#activeLogin &&
       (this.#activeLogin.state === "starting" || this.#activeLogin.state === "waiting")
-        ? this.#toActiveLoginSnapshot(this.#activeLogin)
+        ? this.#activeLogin
         : undefined);
 
     const authenticated = Boolean(activeSlot || (!this.#store && this.#memoryCredential));
-    return harnessAuthStatusSchema.parse({
+    return harnessAdapterAuthStatusSchema.parse({
       harnessId: MUSE_APP_HARNESS_ID,
       mode: "single-slot",
       authenticated,
       ...(activeSlot ? { activeAccountId: activeSlot.id } : {}),
       accounts,
       methods: this.#methods(),
-      ...(activeLogin ? { activeLogin } : {}),
+      ...(activeLogin ? { activeLogin: this.#toActiveLoginSnapshot(activeLogin) } : {}),
+      ...(activeLogin?.error ? { authDiagnostic: activeLogin.error.authDiagnostic } : {}),
     });
   }
 
@@ -523,7 +541,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         en: BROWSER_LOGIN_INSTRUCTIONS_EN,
         "zh-CN": BROWSER_LOGIN_INSTRUCTIONS_ZH,
       },
-      ...(login.error ? { error: login.error } : {}),
+      ...(login.error ? { error: login.error.message } : {}),
     };
   }
 
@@ -536,6 +554,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
       defaultLabel?: string | undefined;
     },
   ): Promise<void> {
+    if (this.#disposed) return;
     if (!this.#store) {
       const { viewerId, email, label } = resolveVerifiedAccount(
         input,
@@ -582,6 +601,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         nodeId: existingPayload?.nodeId || randomUUID(),
         ...(viewerId ? { viewerId } : {}),
       };
+      this.#disposeController.signal.throwIfAborted();
       await this.#store!.writeSlotJson(slotId, credential, SLOT_PAYLOAD_FILE);
 
       const meta: AuthSlotMetadata = {
@@ -626,8 +646,10 @@ export class MuseAuthCapability implements HarnessAuthCapability {
       const imported = await this.tryDiscoverLocalBrowserCredential({
         force: true,
         allowInteractiveKeychain: true,
+        reportNetworkFailure: true,
         ...target,
       });
+      this.#disposeController.signal.throwIfAborted();
       if (!imported) {
         if (this.#lastLocalBrowserRejection) {
           const { browser, reason } = this.#lastLocalBrowserRejection;
@@ -645,7 +667,10 @@ export class MuseAuthCapability implements HarnessAuthCapability {
     if (params.methodId === MUSE_COOKIE_METHOD_ID) {
       await this.#cancelBrowserLogin();
       const parsed = parseMuseCookieInput(params.secrets?.cookies);
-      const profile = await this.#cp.verifyCookies(parsed.cookieHeader);
+      const profile = await this.#cp.verifyCookies(
+        parsed.cookieHeader,
+        this.#disposeController.signal,
+      );
       await this.#persistVerifiedAccount({
         cookies: parsed.cookies,
         cookieHeader: parsed.cookieHeader,
@@ -668,6 +693,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         const reused = await this.tryDiscoverLocalBrowserCredential({
           force: true,
           allowInteractiveKeychain: true,
+          reportNetworkFailure: true,
           ...target,
         });
         if (reused) {
@@ -675,6 +701,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         }
       }
 
+      if (this.#disposed) return this.#buildStatus();
       if (!this.#launchBrowserSession && !this.#browserExecutable) {
         if (this.#lastLocalBrowserRejection) {
           const { browser, reason } = this.#lastLocalBrowserRejection;
@@ -691,7 +718,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         loginId: randomUUID(),
         ...target,
         state: "starting",
-        cancelled: false,
+        controller: new AbortController(),
         polling: false,
       };
       this.#activeLogin = login;
@@ -700,7 +727,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         ((url: string) => launchIsolatedCdpBrowser(this.#browserExecutable!, url));
       try {
         login.session = await launcher(`${this.#origin}/`);
-        if (login.cancelled || this.#disposed) {
+        if (login.controller.signal.aborted) {
           await login.session.close();
           return this.#buildStatus();
         }
@@ -708,41 +735,50 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         this.#startBrowserPolling(login);
       } catch (error) {
         login.state = "failed";
-        login.error = sanitizeMuseDiagnostic(
-          error instanceof Error ? error.message : "Failed to start local browser",
-        );
-        await login.session?.close().catch(() => undefined);
+        login.error = new SanitizedAuthError(error, {
+          params,
+          redact: sanitizeMuseDiagnostic,
+          fallback: "Failed to start local browser",
+        });
+        await this.#closeBrowserLogin(login);
       }
-      return this.#buildStatus(this.#toActiveLoginSnapshot(login));
+      return this.#buildStatus(login);
     }
 
     throw new Error(`Unsupported Meta Muse auth method: '${params.methodId}'`);
   }
 
   #startBrowserPolling(login: ActiveBrowserLogin): void {
-    const finish = async (state: "succeeded" | "failed", error?: string): Promise<void> => {
-      if (login.pollTimer) clearInterval(login.pollTimer);
-      if (login.timeoutTimer) clearTimeout(login.timeoutTimer);
-      login.pollTimer = undefined;
-      login.timeoutTimer = undefined;
+    const signal = AbortSignal.any([this.#disposeController.signal, login.controller.signal]);
+    let cdpFailures = 0;
+    const finish = async (state: "succeeded" | "failed", error?: unknown): Promise<void> => {
+      if (signal.aborted) return;
       login.state = state;
-      if (error) login.error = error;
-      await login.session?.close().catch(() => undefined);
-      login.session = undefined;
+      if (state === "failed")
+        login.error = new SanitizedAuthError(error, { redact: sanitizeMuseDiagnostic });
+      await this.#closeBrowserLogin(login);
     };
 
     const pollOnce = async (): Promise<void> => {
-      if (login.cancelled || this.#disposed || login.polling || !login.session) return;
+      if (signal.aborted || login.polling || !login.session) return;
       login.polling = true;
       try {
-        const captured = await login.session.cookies();
+        let captured: Record<string, string>;
+        try {
+          captured = await login.session.cookies();
+          cdpFailures = 0;
+        } catch (error) {
+          if (++cdpFailures >= 3) await finish("failed", error);
+          return;
+        }
+        if (signal.aborted) return;
         const hasSessionCookie = MUSE_REQUIRED_COOKIE_NAMES.some((name) => Boolean(captured[name]));
         if (!hasSessionCookie) return;
         const cookieHeader = Object.entries(captured)
           .map(([k, v]) => `${k}=${v}`)
           .join("; ");
-        const profile = await this.#cp.verifyCookies(cookieHeader);
-        if (login.cancelled || this.#disposed) return;
+        const profile = await this.#cp.verifyCookies(cookieHeader, signal);
+        if (signal.aborted) return;
         await this.#persistVerifiedAccount({
           cookies: captured,
           cookieHeader,
@@ -754,8 +790,12 @@ export class MuseAuthCapability implements HarnessAuthCapability {
         });
         await finish("succeeded");
       } catch (error) {
-        if (error instanceof MuseReloginError) await finish("failed", error.message);
-        // Other verification failures may resolve as the user completes login or 2FA.
+        if (signal.aborted) return;
+        // The control plane already retries transport failures. A 401/403 may still
+        // resolve as the user completes login or 2FA.
+        if (error instanceof MuseReloginError || error instanceof MuseVerificationNetworkError) {
+          await finish("failed", error);
+        }
       } finally {
         login.polling = false;
       }
@@ -780,7 +820,7 @@ export class MuseAuthCapability implements HarnessAuthCapability {
   async #loginStatus(loginId: string): Promise<HarnessAuthStatus> {
     const login = this.#activeLogin;
     if (!login || login.loginId !== loginId) return this.#buildStatus();
-    return this.#buildStatus(this.#toActiveLoginSnapshot(login));
+    return this.#buildStatus(login);
   }
 
   async #loginCancel(loginId: string): Promise<HarnessAuthStatus> {
@@ -793,14 +833,18 @@ export class MuseAuthCapability implements HarnessAuthCapability {
   async #cancelBrowserLogin(): Promise<void> {
     const login = this.#activeLogin;
     if (!login) return;
-    login.cancelled = true;
+    this.#activeLogin = null;
+    await this.#closeBrowserLogin(login);
+  }
+
+  async #closeBrowserLogin(login: ActiveBrowserLogin): Promise<void> {
+    login.controller.abort();
     if (login.pollTimer) clearInterval(login.pollTimer);
     if (login.timeoutTimer) clearTimeout(login.timeoutTimer);
     login.pollTimer = undefined;
     login.timeoutTimer = undefined;
     const session = login.session;
     login.session = undefined;
-    this.#activeLogin = null;
     await session?.close().catch(() => undefined);
   }
 

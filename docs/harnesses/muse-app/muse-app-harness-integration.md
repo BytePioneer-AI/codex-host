@@ -15,9 +15,13 @@
 
 `src/auth.ts` 与 `src/local-browser-cookies.ts` 复用 `@codexhost/harness-adapter` 的 `createAuthSlotStore`（`0600` 权限、拒绝符号链接），每槽持久化独立 Cookie 集合与随机 `nodeId`，并提供完整中英文（`en` / `zh-CN`）引导文案：
 
-- **自动尝试复用本机已登录浏览器会话**：无活跃槽位且处于非受管本地环境时，后台优先扫描零弹窗来源（本机 CDP 调试口与 Firefox `cookies.sqlite`），显式授权时扫描 Chromium 系浏览器 `Cookies` 并经 `/api/auth/check` + `/api/session` 验活后自动落盘；未命中、拒绝或验活失败时平滑回退 `authenticationRequired`。
+- **自动尝试复用本机已登录浏览器会话**：无活跃槽位且处于非受管本地环境时，后台优先扫描零弹窗来源（本机 CDP 调试口与 Firefox `cookies.sqlite`），显式授权时扫描 Chromium 系浏览器 `Cookies` 并经 `/api/auth/check` + `/api/session` 验活后自动落盘；后台探测未命中、拒绝或验活失败时平滑回退 `authenticationRequired`。
 - **浏览器登录（`browser-oauth`，本机存在 Chrome/Edge 时可见）**：启动临时独立 `--user-data-dir` 调试 Profile 打开 `https://muse.ai/`，用户手工完成登录与 2FA 后经 CDP 提取 Cookie 并验活，完成后立即关闭进程并删除临时目录；不做自动点击或 OTP 抓取。
 - **手动粘贴 Cookie（`secret-form`，Desktop / Web 通用）**：支持粘贴 `Cookie:` 头、`Copy as cURL`、Netscape cookie jar 或 JSON；验活通过后原子落盘。
+
+只有 `/api/auth/check` 和 `/api/session` 均确认登录后才保存 Cookie。浏览器登录尚未取得 Cookie，或任一接口返回 401/403、未认证状态或二次验证要求时，继续轮询，最多等待 5 分钟。
+
+显式登录时，验活请求遇到网络错误或 HTTP 502/503/504 最多尝试 3 次，每次限时 15 秒。重试耗尽或连续 3 次读取 CDP Cookie 失败时，返回脱敏的失败原因。取消、超时或结束登录时中止验活和重试，并关闭临时浏览器。销毁认证能力时也会中止手动粘贴和本机浏览器发现触发的验活请求。
 
 ### 四级风控归一化
 

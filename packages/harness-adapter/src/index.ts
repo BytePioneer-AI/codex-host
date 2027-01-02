@@ -15,6 +15,13 @@ export {
   type SaveBeforeSwitchOptions,
   type SaveBeforeSwitchResult,
 } from "./auth.js";
+export {
+  authErrorFields,
+  describeAuthError,
+  SanitizedAuthError,
+  sanitizeAuthErrorText,
+  type SanitizeAuthErrorOptions,
+} from "./auth-errors.js";
 export type {
   HarnessCredentialTransfer,
   HarnessCredentialExport,

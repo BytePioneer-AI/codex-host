@@ -1,57 +1,103 @@
-import type { HarnessAuthParams } from "@codexhost/shared-contracts";
+import { describeAuthError, sanitizeAuthErrorText } from "@codexhost/harness-adapter";
+import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+  type HarnessAdapterAuthStatus,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+} from "@codexhost/shared-contracts";
 
-const AUTH_SECRET_PATTERNS: readonly RegExp[] = [
-  /Bearer\s+[A-Za-z0-9._~+/-]+=*/giu,
-  /Basic\s+[A-Za-z0-9+/]+=*/giu,
-  /\b(?:sk|xai|ghp|gho|ghu|ghs|ghr|AIza|ya29)[-_A-Za-z0-9.]{8,}\b/gu,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{6,})?\b/gu,
-  /([?&](?:code|token|id_token|access_token|refresh_token|api_key|secret|password|key)=)[^&\s]+/giu,
-  /((?:["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|authorization|secret|password|token)["']?\s*[:=]\s*["']?))[^\s"',;}\]]+/giu,
-  /\b(?=[A-Za-z0-9_-]{40,}\b)(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{40,}\b/gu,
-];
+import { resolveEffectiveProxy } from "../network-proxy-settings.js";
 
-export interface SanitizeAuthErrorOptions {
-  readonly fallback?: string;
-  readonly extraSecrets?: readonly string[];
-  readonly maxLength?: number;
-}
+export { sanitizeAuthErrorText, type SanitizeAuthErrorOptions } from "@codexhost/harness-adapter";
 
-/**
- * Normalizes and redacts sensitive tokens, JWTs, credentials, and caller-supplied secrets from
- * authentication error text before it reaches logs, JSON-RPC responses, or UI surfaces.
- */
-export function sanitizeAuthErrorText(raw: unknown, options?: SanitizeAuthErrorOptions): string {
-  const fallback = options?.fallback ?? "Harness authentication operation failed";
-  const maxLength = options?.maxLength ?? 512;
-  const text = typeof raw === "string" ? raw : raw instanceof Error ? raw.message : "";
-  let sanitized = text.replace(/[\r\n\t]+/gu, " ").trim();
-  if (!sanitized) return fallback;
-
-  for (const secret of options?.extraSecrets ?? []) {
-    const trimmed = secret.trim();
-    if (trimmed.length >= 3) {
-      sanitized = sanitized.split(trimmed).join("[redacted]");
-    }
-  }
-  for (const pattern of AUTH_SECRET_PATTERNS) {
-    sanitized = sanitized.replace(pattern, (_match, prefix?: string) =>
-      typeof prefix === "string" ? `${prefix}[redacted]` : "[redacted]",
-    );
-  }
-  sanitized = sanitized.slice(0, maxLength).trim();
-  return sanitized || fallback;
-}
-
-/** Sanitizes an authentication error while also redacting any secrets submitted in `params`. */
 export function sanitizeAuthErrorMessage(error: unknown, params?: HarnessAuthParams): string {
-  const extraSecrets =
-    params?.action === "loginStart"
-      ? Object.values(params.secrets ?? {})
-      : params?.action === "loginSubmit"
-        ? [params.input]
-        : [];
-  return sanitizeAuthErrorText(error, {
-    fallback: "Harness authentication operation failed",
-    extraSecrets,
-  });
+  return sanitizeAuthErrorText(error, { params });
+}
+
+export function authErrorCode(error: unknown): number {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+    ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+    : -32077;
+}
+
+/** Failures may arrive as exceptions or as a terminal login snapshot, including via Broker. */
+export class AuthErrorReporter {
+  readonly #lastStatusError = new Map<string, string>();
+  readonly #lastFailedLogin = new Map<string, string>();
+
+  constructor(
+    private readonly host: {
+      readonly environment: NodeJS.ProcessEnv;
+      diagnose(message: string): void;
+    },
+  ) {}
+
+  failure(
+    error: unknown,
+    params: HarnessAuthParams,
+    login?: HarnessAuthStatus["activeLogin"],
+  ): string {
+    const { message, chain, target } = describeAuthError(error, {
+      params,
+      extraSecrets: [login?.userCode, login?.loginId],
+      maxLength: login ? 1024 : 512,
+    });
+    if (
+      login?.state !== "failed" &&
+      (params.action === "status" || params.action === "loginStatus")
+    ) {
+      const key = JSON.stringify([login?.loginId, target, chain]);
+      if (this.#lastStatusError.get(params.harnessId) === key) return message;
+      this.#lastStatusError.set(params.harnessId, key);
+    }
+    if (login?.state === "failed") {
+      if (this.#lastFailedLogin.get(params.harnessId) === login.loginId) return message;
+      this.#lastFailedLogin.set(params.harnessId, login.loginId);
+    }
+    const methodId = params.action === "loginStart" ? params.methodId : login?.methodId;
+    const { effectiveProxySource, effectiveProxyUrl } = resolveEffectiveProxy(
+      this.host.environment,
+    );
+    const diagnostic = {
+      harnessId: params.harnessId,
+      action: params.action,
+      methodId: methodId && sanitizeAuthErrorText(methodId, { params, maxLength: 128 }),
+      target,
+      effectiveProxySource,
+      effectiveProxyUrl: effectiveProxyUrl?.slice(0, 384) ?? null,
+      chain,
+    };
+    this.host.diagnose(`Harness auth failed: ${JSON.stringify(diagnostic)}`);
+    return message;
+  }
+
+  status(status: HarnessAdapterAuthStatus, params: HarnessAuthParams): HarnessAuthStatus {
+    const { authDiagnostic, ...result } = status;
+    const login = status.activeLogin;
+    const error = login?.error ?? status.error;
+    if (!error && login?.state !== "failed") {
+      this.#lastStatusError.delete(params.harnessId);
+      return result;
+    }
+    const message = this.failure(
+      authDiagnostic ? { message: error, authDiagnostic } : error,
+      params,
+      login,
+    );
+    if (status.error) {
+      result.error =
+        status.error === error
+          ? message
+          : sanitizeAuthErrorText(status.error, {
+              params,
+              extraSecrets: [login?.userCode, login?.loginId],
+              maxLength: 1024,
+            });
+    }
+    if (login?.error) result.activeLogin = { ...login, error: message };
+    return result;
+  }
 }

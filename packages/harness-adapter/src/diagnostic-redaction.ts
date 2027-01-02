@@ -1,4 +1,8 @@
-import { redactCredentialValues, sanitizeDiagnosticTail } from "./diagnostics.js";
+import {
+  ESCAPED_QUOTED_VALUE,
+  redactCredentialValues,
+  sanitizeDiagnosticTail,
+} from "./diagnostics.js";
 
 type CredentialRedactor = (value: string) => string;
 const TERMINAL_ESCAPE_SEQUENCE = /\x1B\[[0-?]*[ -/]*[@-~]/gu;
@@ -11,8 +15,8 @@ const QUOTED_CREDENTIAL_VALUE = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*
 // Keep bracketed header/JSON arrays (e.g. Authorization: ["Bearer ..."]) single-level outside
 // quotes so an unclosed `[` stops at the next `[` instead of rescanning or swallowing later logs.
 const ARRAY_CREDENTIAL_VALUE = String.raw`\[(?:${QUOTED_CREDENTIAL_VALUE}|\\.|[^\[\]"'\\])*\]`;
-const SPANNED_CREDENTIAL_VALUE = String.raw`(?:${QUOTED_CREDENTIAL_VALUE}|${ARRAY_CREDENTIAL_VALUE})`;
-const CREDENTIAL_VALUE = String.raw`${CREDENTIAL_SCHEME}(?:${SPANNED_CREDENTIAL_VALUE}|[^\s,;]+)`;
+const SPANNED_CREDENTIAL_VALUE = String.raw`(?:${QUOTED_CREDENTIAL_VALUE}|${ARRAY_CREDENTIAL_VALUE}|${ESCAPED_QUOTED_VALUE})`;
+const CREDENTIAL_VALUE = String.raw`${CREDENTIAL_SCHEME}(?:${SPANNED_CREDENTIAL_VALUE}|"?[^\s,;"]+)`;
 // Try the unbounded name and scheme patterns only at the start of a token.
 const FLAG_ARGUMENT = String.raw`(?=[\w-]*--)[\w-]*[-_]${CREDENTIAL_KIND}(?:=|\s+)`;
 const CREDENTIAL_ASSIGNMENT = String.raw`((?<![\w-])(?:${FLAG_ARGUMENT}|${CREDENTIAL_NAME}\s*[:=]\s*)|["']${CREDENTIAL_NAME}["']\s*:\s*)`;
@@ -23,7 +27,7 @@ const SPANNED_SENSITIVE_ARGUMENT = new RegExp(
   "giu",
 );
 // Consume punctuation before the first possible scheme while keeping credential assignments first.
-const URL_SCHEME = String.raw`(?<![a-z\d+.-])(?:[+\d.-]|(?<=\w)[a-z])*(\b(?!${CREDENTIAL_NAME}:)[a-z][a-z\d+.-]*://)`;
+const URL_SCHEME = String.raw`(?<![a-z\d+.-])(?:[+\d.-]|(?<=\w)[a-z])*(?<urlScheme>\b(?!${CREDENTIAL_NAME}:)[a-z][a-z\d+.-]*://)`;
 const DIAGNOSTIC_TOKEN = new RegExp(`${CREDENTIAL_ARGUMENT}|${URL_SCHEME}`, "giu");
 const URL_ADJACENT_ASSIGNMENT = new RegExp(CREDENTIAL_ASSIGNMENT, "iuy");
 const URL_ADJACENT_SCHEME = /(?:Bearer|Basic|Token)\s+/iuy;
@@ -45,7 +49,7 @@ function redactUrlParameters(parameters: string): string {
 }
 
 function redactPlainText(text: string, redactValues: CredentialRedactor): string {
-  return redactValues(text.replace(SENSITIVE_ARGUMENT, "$1[redacted]"));
+  return redactValues(text.replace(SENSITIVE_ARGUMENT, "$1$<quote>[redacted]$<quote>"));
 }
 
 function redactUrl(
@@ -272,7 +276,8 @@ function redactSecrets(text: string, redactValues: CredentialRedactor): string {
     match = DIAGNOSTIC_TOKEN.exec(text)
   ) {
     const start = match.index;
-    const [matched, argument, urlScheme] = match;
+    const [matched, argument] = match;
+    const { quote = "", urlScheme } = match.groups!;
     if (urlScheme) {
       const authorityStart = start + matched.length;
       const urlStart = authorityStart - urlScheme.length;
@@ -292,7 +297,7 @@ function redactSecrets(text: string, redactValues: CredentialRedactor): string {
       DIAGNOSTIC_TOKEN.lastIndex = end;
     } else {
       redacted += redactValues(text.slice(offset, start));
-      redacted += `${argument}[redacted]`;
+      redacted += `${argument}${quote}[redacted]${quote}`;
       offset = start + matched.length;
     }
   }

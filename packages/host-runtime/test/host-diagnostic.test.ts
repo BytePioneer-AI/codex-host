@@ -174,7 +174,7 @@ describe("Host diagnostic formatting", () => {
     ],
     [
       '{"url":"https://example.invalid;Authorization: Basic probe-value","ok":false}',
-      '{"url":"https://example.invalid;Authorization: [redacted],"ok":false}',
+      '{"url":"https://example.invalid;Authorization: [redacted]","ok":false}',
     ],
     [
       "connect https://example.invalid/path;token=fixture@example.invalid",

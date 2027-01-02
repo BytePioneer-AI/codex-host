@@ -134,6 +134,17 @@ export const harnessAuthStatusSchema = z.object({
 });
 export type HarnessAuthStatus = z.infer<typeof harnessAuthStatusSchema>;
 
+/** Sanitized Adapter → Broker → Host details, excluded from the client-facing status. */
+export const harnessAuthDiagnosticSchema = z.object({
+  target: z.string().max(384).optional(),
+  chain: z.array(z.string().max(2600)).max(16),
+});
+export type HarnessAuthDiagnostic = z.infer<typeof harnessAuthDiagnosticSchema>;
+export const harnessAdapterAuthStatusSchema = harnessAuthStatusSchema.extend({
+  authDiagnostic: harnessAuthDiagnosticSchema.optional(),
+});
+export type HarnessAdapterAuthStatus = z.infer<typeof harnessAdapterAuthStatusSchema>;
+
 export const harnessAuthParamsSchema = z.discriminatedUnion("action", [
   z
     .object({

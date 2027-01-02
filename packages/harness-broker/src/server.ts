@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promise
 import net, { type Server, type Socket } from "node:net";
 import path from "node:path";
 
-import { parseHarnessAccountCredits } from "@codexhost/harness-adapter";
+import { describeAuthError, parseHarnessAccountCredits } from "@codexhost/harness-adapter";
 import type {
   HarnessAdapter,
   HarnessError,
@@ -18,8 +18,9 @@ import {
   harnessAccountInspectParamsSchema,
   harnessAccountListParamsSchema,
   harnessAccountSnapshotSchema,
-  harnessAuthStatusSchema,
+  harnessAdapterAuthStatusSchema,
   harnessSessionImportCandidateSchema,
+  type HarnessAuthDiagnostic,
   type HarnessId,
   type HarnessModelCatalog,
   type HarnessSessionImportCandidate,
@@ -42,6 +43,7 @@ import {
   harnessBrokerRequestSchema,
   protocolError,
   type HarnessBrokerDescriptorV1,
+  type HarnessBrokerError,
   type HarnessBrokerRequest,
 } from "./protocol.js";
 import {
@@ -121,21 +123,18 @@ function harnessError(message: string, retryable = true): HarnessError {
   return { code: "unavailable", message, retryable, stage: "harnessBroker" };
 }
 
-function brokerAuthError(error: unknown): { code: string; message: string; retryable: false } {
-  const message = error instanceof Error ? error.message : String(error);
-  if (
+function brokerAuthError(error: unknown, input: unknown) {
+  const params = brokerAuthHandleParamsSchema.safeParse(input);
+  const { message, ...value } = describeAuthError(error, { params: params.data });
+  const conflict =
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
-    (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
-  ) {
-    return {
-      code: HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
-      message,
-      retryable: false,
-    };
-  }
-  return protocolError(message);
+    error.code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE;
+  // Older clients strictly validate the error object and ignore the optional response value.
+  const failure = protocolError(message);
+  if (conflict) failure.code = HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE;
+  return { ok: false as const, error: failure, value };
 }
 
 function isAuthenticationTerminal(output: HarnessOutput): boolean {
@@ -511,7 +510,7 @@ export async function startHarnessBrokerServer(input: {
       request: HarnessBrokerRequest,
       result:
         | { ok: true; value: unknown }
-        | { ok: false; error: { code: string; message: string; retryable: boolean } },
+        | { ok: false; error: HarnessBrokerError; value?: HarnessAuthDiagnostic },
     ): Promise<void> => {
       await send({ kind: "response", id: request.id, ...result });
     };
@@ -735,7 +734,7 @@ export async function startHarnessBrokerServer(input: {
           throw new Error("Harness authentication request belongs to another Harness");
         }
         retireWhenIdle = false;
-        const status = harnessAuthStatusSchema.parse(await auth.handle(params));
+        const status = harnessAdapterAuthStatusSchema.parse(await auth.handle(params));
         const activeLogin = status.activeLogin;
         if (activeLogin && (activeLogin.state === "starting" || activeLogin.state === "waiting")) {
           const existingOwner = activeAuthLogins.get(activeLogin.loginId);
@@ -1407,7 +1406,7 @@ export async function startHarnessBrokerServer(input: {
             try {
               await respond(parsed.data, { ok: true, value: await handleRequest(parsed.data) });
             } catch (error) {
-              await respond(parsed.data, { ok: false, error: brokerAuthError(error) });
+              await respond(parsed.data, brokerAuthError(error, parsed.data.params));
             } finally {
               release();
             }

@@ -24,9 +24,9 @@ import {
   WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
-  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   HARNESS_AUTH_METHOD,
   harnessAuthParamsSchema,
+  harnessAdapterAuthStatusSchema,
   harnessAuthStatusSchema,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
@@ -112,7 +112,7 @@ import {
   type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
-import { sanitizeAuthErrorMessage } from "./account/auth-error-sanitize.js";
+import { AuthErrorReporter, authErrorCode } from "./account/auth-error-sanitize.js";
 import type { CodexAuthCapability } from "./account/codex-auth.js";
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
@@ -328,6 +328,7 @@ export class DesktopControlRequests {
   >();
   readonly #installationTasks = new HarnessInstallationTasks();
   readonly #codexInstallationTasks = new CodexInstallationTasks();
+  readonly #authErrors: AuthErrorReporter;
   readonly #authAuthenticated = new Map<string, boolean>();
   readonly #authActiveAccountId = new Map<string, string | undefined>();
   readonly #authMutationQueues = new Map<string, Promise<void>>();
@@ -350,6 +351,7 @@ export class DesktopControlRequests {
 
   constructor(host: DesktopControlRequestHost) {
     this.#host = host;
+    this.#authErrors = new AuthErrorReporter(host);
   }
 
   #getAnnualReportPrompt(): HostAnnualReportPrompt {
@@ -1005,7 +1007,9 @@ export class DesktopControlRequests {
                 }
               }
               await this.#host.writeJson(
-                rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+                rpcEnvelope(request, {
+                  result: jsonValueSchema.parse(this.#authErrors.status(result, params.data)),
+                }),
               );
             };
             if (isMutation) {
@@ -1014,13 +1018,6 @@ export class DesktopControlRequests {
               await executeCodexAuth();
             }
           } catch (error) {
-            const errorCode =
-              typeof error === "object" &&
-              error !== null &&
-              "code" in error &&
-              (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
-                ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
-                : -32077;
             if (
               params.data.action === "switchAccount" ||
               params.data.action === "logout" ||
@@ -1029,7 +1026,7 @@ export class DesktopControlRequests {
               this.#host.notifyCodexAuthChanged?.({ liveChanged: true });
             }
             await this.#host.writeJson(
-              rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
+              rpcError(request, authErrorCode(error), this.#authErrors.failure(error, params.data)),
             );
           }
           return;
@@ -1059,7 +1056,7 @@ export class DesktopControlRequests {
               const result = await this.#host.probeCache.authStatus(statusParams, async () => {
                 const activeInstallation = this.#installationTasks.activeAction(harnessId);
                 const handled = await adapter.auth!.handle(statusParams);
-                return harnessAuthStatusSchema.parse({
+                return harnessAdapterAuthStatusSchema.parse({
                   ...handled,
                   ...(activeInstallation ? { activeInstallation } : {}),
                 });
@@ -1067,7 +1064,9 @@ export class DesktopControlRequests {
               this.#authAuthenticated.set(harnessId, result.authenticated);
               this.#authActiveAccountId.set(harnessId, result.activeAccountId);
               await this.#host.writeJson(
-                rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+                rpcEnvelope(request, {
+                  result: jsonValueSchema.parse(this.#authErrors.status(result, params.data)),
+                }),
               );
               return;
             }
@@ -1104,7 +1103,7 @@ export class DesktopControlRequests {
               const handled = await adapter.auth!.handle(params.data);
               const interruptedTurnCount =
                 (prepared?.interruptedTurnCount ?? 0) + (handled.interruptedTurnCount ?? 0);
-              const result = harnessAuthStatusSchema.parse({
+              const result = harnessAdapterAuthStatusSchema.parse({
                 ...handled,
                 ...(activeInstallation ? { activeInstallation } : {}),
                 ...(interruptedTurnCount > 0 ? { interruptedTurnCount } : {}),
@@ -1139,7 +1138,9 @@ export class DesktopControlRequests {
                 });
               }
               await this.#host.writeJson(
-                rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+                rpcEnvelope(request, {
+                  result: jsonValueSchema.parse(this.#authErrors.status(result, params.data)),
+                }),
               );
             } finally {
               this.#host.probeCache?.invalidateAuth(harnessId);
@@ -1151,15 +1152,8 @@ export class DesktopControlRequests {
             await executeAuth();
           }
         } catch (error) {
-          const errorCode =
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
-              ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
-              : -32077;
           await this.#host.writeJson(
-            rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
+            rpcError(request, authErrorCode(error), this.#authErrors.failure(error, params.data)),
           );
         }
       });

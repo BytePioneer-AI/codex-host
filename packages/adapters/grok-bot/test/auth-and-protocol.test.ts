@@ -181,6 +181,46 @@ describe("Grok Bot checksum, headers, PKCE auth, secret-form & dual-tenant refre
     }
   });
 
+  it("distinguishes an unreachable API key exchange from a rejected credential", async () => {
+    const auth = new GrokBotAuthManager({
+      fetchImpl: async () => {
+        throw new TypeError("fetch failed", { cause: new Error("ECONNREFUSED sentinel-input") });
+      },
+    });
+    const login = auth.handle({
+      harnessId: GROK_BOT_HARNESS_ID,
+      action: "loginStart",
+      methodId: GROK_BOT_SECRET_METHOD_ID,
+      secrets: { credential: "sentinel-input" },
+    });
+    await expect(login).rejects.toThrow(/ECONNREFUSED.*Network Proxy/u);
+    await expect(login).rejects.not.toThrow(/sentinel/u);
+    await auth.dispose();
+  });
+
+  it.each([407, 401])("distinguishes HTTP %i during API key exchange", async (status) => {
+    const auth = new GrokBotAuthManager({
+      apiBaseUrl: "https://api.example",
+      fetchImpl: async () => new Response("sentinel-body", { status }),
+    });
+    try {
+      const login = auth.handle({
+        harnessId: GROK_BOT_HARNESS_ID,
+        action: "loginStart",
+        methodId: GROK_BOT_SECRET_METHOD_ID,
+        secrets: { credential: "sentinel-input" },
+      });
+      await expect(login).rejects.toThrow(
+        status === 407
+          ? /api\.example\/auth\/exchange_user_api_key.*Proxy authentication.*HTTP 407.*Network Proxy/u
+          : /Unrecognized Grok Bot credential/u,
+      );
+      await expect(login).rejects.not.toThrow(/sentinel/u);
+    } finally {
+      await auth.dispose();
+    }
+  });
+
   it("verifies secret-form credentials (JSON, Cookie, API key) before saving and supports slot switching", async () => {
     const jwt1 = makeFakeJwt({
       email: "cookie@example.com",

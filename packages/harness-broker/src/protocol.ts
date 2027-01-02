@@ -106,6 +106,8 @@ export const harnessBrokerResponseSchema = z
     }
   });
 
+export type HarnessBrokerError = NonNullable<z.infer<typeof harnessBrokerResponseSchema>["error"]>;
+
 export const harnessBrokerOutputSchema = z
   .object({
     version: z.literal(HARNESS_BROKER_PROTOCOL_VERSION),

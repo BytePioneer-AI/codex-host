@@ -62,7 +62,7 @@ function isSystemFallback(
   return fallbacks.split(",").includes(`${canonical}=${digest}`);
 }
 
-function resolveEffectiveProxy(environment: NodeJS.ProcessEnv): {
+export function resolveEffectiveProxy(environment: NodeJS.ProcessEnv): {
   effectiveProxySource: NetworkProxyEffectiveSource;
   effectiveProxyUrl: string | null;
 } {

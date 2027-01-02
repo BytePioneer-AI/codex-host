@@ -1,6 +1,13 @@
 const DIAGNOSTIC_TAIL_MAX_LENGTH = 8_000;
-const SENSITIVE_VALUE_PATTERN =
-  /(api[_-]?key|access[_-]?token|auth(?:orization)?|password|secret)(\s*[:=]\s*)([^\s,;]+)/giu;
+// A JSON layer escapes both the delimiter and any backslashes inside the value.
+// Only complete pairs of encoded backslashes can precede the closing delimiter.
+const BACKSLASH_PAIR = String.raw`(?:\k<slashes>\\){2}`;
+const DOUBLE_QUOTED_VALUE = String.raw`(?<quote>(?<slashes>\\*)")(?:\\.|[^"\\])*?(?<!\\)(?:${BACKSLASH_PAIR})*\k<quote>`;
+export const ESCAPED_QUOTED_VALUE = String.raw`(?=\\)${DOUBLE_QUOTED_VALUE}`;
+const SENSITIVE_VALUE_PATTERN = new RegExp(
+  String.raw`((?:api[_-]?key|token|authorization|(?<!\bo)auth|oauth(?!:)|password|secret|cookie)"?\s*[:=]\s*)(?:${DOUBLE_QUOTED_VALUE}|"?[^\s,;"]+)`,
+  "giu",
+);
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/giu;
 const NODE_WARNING_PREFIX_PATTERN = /^\(node:\d+\)\s+/u;
 const NODE_TRACE_WARNINGS_HINT_PATTERN = /^\(Use\s+`node\s+--trace-warnings/u;
@@ -25,7 +32,7 @@ export function filterAmbientNodeWarnings(output: string): string {
 export function redactCredentialValues(value: string): string {
   return value
     .replace(BEARER_PATTERN, "Bearer [redacted]")
-    .replace(SENSITIVE_VALUE_PATTERN, "$1$2[redacted]");
+    .replace(SENSITIVE_VALUE_PATTERN, "$1$<quote>[redacted]$<quote>");
 }
 
 export function sanitizeDiagnosticTail(value: string): string {

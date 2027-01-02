@@ -63,8 +63,11 @@ function defaultRetryable(code: MuseProtocolErrorCode): boolean {
 }
 
 const COOKIE_SECRET_PATTERN =
-  /\b(hatch_sess|hatch_gw|hatch_vml|session|csrf|token|auth_token|notary_token)(\s*[:=]\s*)([^;\s,"'&]+)/giu;
+  /\b(hatch_sess|hatch_gw|hatch_vml|session|csrf|token|auth_token|notary_token)(\\?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^;\s,&]+)/giu;
 const COOKIE_HEADER_PATTERN = /\b(Cookie\s*:\s*)([^\r\n]+)/giu;
+const COOKIE_ARRAY_PATTERN = /("(?:set-)?cookie"\s*:\s*)\[(?:"(?:\\.|[^"\\])*"|[^[\]"])*\]/giu;
+// Browser exports use both {name, value} records and [name, value] pairs.
+const COOKIE_VALUE_PATTERN = /("value"\s*:\s*|\[\s*"[^"\\]+"\s*,\s*)"(?:\\.|[^"\\])*"/giu;
 
 export function sanitizeMuseDiagnostic(
   value: string,
@@ -78,6 +81,8 @@ export function sanitizeMuseDiagnostic(
     }
   }
   text = text
+    .replace(COOKIE_ARRAY_PATTERN, '$1"[redacted]"')
+    .replace(COOKIE_VALUE_PATTERN, '$1"[redacted]"')
     .replace(COOKIE_HEADER_PATTERN, "$1[redacted]")
     .replace(COOKIE_SECRET_PATTERN, "$1$2[redacted]");
   return sanitizeDiagnosticTail(text);

@@ -322,6 +322,39 @@ describe("OpenCode v2 auth capability", () => {
     expect(keepAliveConn.close).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves SDK network causes and redacts previous OAuth inputs on status", async () => {
+    const mock = makeMockSdk(sampleIntegrations);
+    const auth = createOpenCodeV2Auth({
+      serverOptions: {},
+      cwd: "/workspace",
+      createConnection: mock.createConnection,
+    });
+    const started = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "oauth:anthropic:code-flow",
+      secrets: { tenant: "sentinel-form" },
+    });
+    const waiting = await auth.handle({
+      harnessId,
+      action: "loginSubmit",
+      loginId: started.activeLogin!.loginId,
+      input: "sentinel-code",
+    });
+    expect(waiting.activeLogin?.state).toBe("waiting");
+    mock.client.integration.oauth.status.mockRejectedValueOnce(
+      new TypeError("fetch failed", { cause: new Error("ECONNRESET sentinel-form sentinel-code") }),
+    );
+    const status = await auth.handle({
+      harnessId,
+      action: "loginStatus",
+      loginId: started.activeLogin!.loginId,
+    });
+    expect(status.activeLogin?.error).toMatch(/ECONNRESET.*Network Proxy/u);
+    expect(status.error).toBe(status.activeLogin?.error);
+    expect(JSON.stringify(status)).not.toContain("sentinel");
+  });
+
   it("supports OAuth code submission, cancel, and dispose cleanup on kept-alive connections", async () => {
     const mock = makeMockSdk(sampleIntegrations);
     const onMutated = vi.fn();

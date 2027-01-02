@@ -1,16 +1,13 @@
-/* The fade delay comes from the component as `--dsh-toast-hold`, so one value
-   drives both the unmount timer and this animation; the fallback matches the
-   component's own default. The fade DURATION still has to agree with FADE_MS
-   in Toast.tsx, which no owner varies. */
+/* Enter/exit animation timing agrees with EXIT_MS (280ms = --dsw-duration-slow) in Toast.tsx. */
 
 .toast {
   position: fixed;
-  top: 40px;
+  top: max(40px, calc(env(safe-area-inset-top, 0px) + 12px));
   left: 50%;
-  /* Above the 1000 the image lightbox backdrop uses: a failure reported while
+  /* Above the 1020 the image lightbox backdrop uses: a failure reported while
      a preview is open must stay readable. */
   z-index: 1100;
-  /* Announcements never intercept clicks. */
+  /* Desktop announcements stay click-through; coarse pointers enable swipe-up dismiss below. */
   pointer-events: none;
   display: flex;
   align-items: center;
@@ -20,7 +17,10 @@
      near the window edge would wrap early. max-content sizes the box from
      its text alone, capped by the max-width below. */
   width: max-content;
-  max-width: min(640px, calc(100vw - 48px));
+  max-width: min(
+    640px,
+    calc(100vw - 48px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))
+  );
   padding: 12px 16px;
   border-radius: var(--dsw-radius-lg);
   /* The design platform's toast surface is dark in BOTH themes (bluish-800
@@ -31,11 +31,25 @@
   font-size: 14px;
   line-height: 22px;
   box-shadow: var(--dsw-shadow-lv3);
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
   transform-origin: top center;
-  animation:
-    dsh-toast-in 220ms var(--dsw-ease-spring),
-    dsh-toast-fade 1000ms var(--dsw-ease-out) var(--dsh-toast-hold, 3000ms) forwards;
+}
+
+.toast:not([data-entered="true"]):not([data-leaving="true"]) {
+  animation: dsh-toast-in var(--dsw-duration-normal) var(--dsw-ease-spring);
+}
+
+.toast[data-leaving="true"] {
+  animation: dsh-toast-out var(--dsw-duration-slow) var(--dsw-ease-in) forwards;
+}
+
+@media (pointer: coarse) {
+  .toast {
+    pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
 }
 
 .icon {
@@ -65,7 +79,7 @@
   cursor: pointer;
   /* Breathing room where the action text meets the surrounding copy. */
   margin-inline: 3px;
-  /* The banner surface stays click-through (`pointer-events: none` above);
+  /* The banner surface stays click-through on desktop (`pointer-events: none` above);
      only its action text takes the pointer. */
   pointer-events: auto;
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
@@ -78,28 +92,36 @@
 @keyframes dsh-toast-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -10px) scale(0.95);
+    transform: translate3d(-50%, -10px, 0) scale(0.95);
   }
 
   to {
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
+    transform: translate3d(-50%, 0, 0) scale(1);
   }
 }
 
-@keyframes dsh-toast-fade {
+@keyframes dsh-toast-out {
+  from {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+
   to {
     opacity: 0;
-    transform: translate(-50%, -4px) scale(0.985);
+    transform: translate3d(-50%, -10px, 0) scale(0.95);
     visibility: hidden;
   }
 }
 
-/* Reduced motion drops the slide-in; the delayed fade (an opacity change,
-   not movement) still ends the banner before the timed unmount. */
+/* Reduced motion replaces vertical slide/scale with short opacity fades. */
 @media (prefers-reduced-motion: reduce) {
-  .toast {
-    animation: dsh-toast-fade-reduced 1000ms ease var(--dsh-toast-hold, 3000ms) forwards;
+  .toast:not([data-entered="true"]):not([data-leaving="true"]) {
+    animation: dsh-toast-in-reduced var(--dsw-duration-fast) ease-out;
+  }
+
+  .toast[data-leaving="true"] {
+    animation: dsh-toast-out-reduced var(--dsw-duration-normal) ease-out forwards;
   }
 
   .action {
@@ -107,7 +129,21 @@
   }
 }
 
-@keyframes dsh-toast-fade-reduced {
+@keyframes dsh-toast-in-reduced {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dsh-toast-out-reduced {
+  from {
+    opacity: 1;
+  }
+
   to {
     opacity: 0;
     visibility: hidden;

@@ -57,6 +57,16 @@
   scroll-behavior: auto;
 }
 
+/* iOS bounces a scroller only when it may overscroll. `contain` keeps that
+   bounce inside the transcript instead of handing it to the page. */
+@supports (-webkit-touch-callout: none) {
+  @media (hover: none) and (pointer: coarse) {
+    .frame[data-chat-virtualized] .scroll {
+      overscroll-behavior-y: contain;
+    }
+  }
+}
+
 /* Out-of-flow older-history sentinel: never shifts transcript flow
    when loading labels appear/disappear or when history exhausts. */
 .olderSentinel {

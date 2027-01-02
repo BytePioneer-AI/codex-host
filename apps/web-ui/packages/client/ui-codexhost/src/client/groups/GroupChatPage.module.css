@@ -1448,6 +1448,16 @@
   transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* iOS bounces a scroller only when it may overscroll. `contain` keeps that
+   bounce inside the timeline instead of handing it to the page. */
+@supports (-webkit-touch-callout: none) {
+  @media (hover: none) and (pointer: coarse) {
+    .timelineScroll {
+      overscroll-behavior-y: contain;
+    }
+  }
+}
+
 .toBottomSlot {
   position: absolute;
   right: 0;

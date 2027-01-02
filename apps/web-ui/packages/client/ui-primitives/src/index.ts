@@ -579,6 +579,7 @@ export type {
   ScrollDirection,
   VirtualizerResizeAdjustmentInput,
 } from "./chat-scroll/follow-policy.ts";
+export { TailBounce } from "./chat-scroll/tail-bounce.ts";
 export {
   applyMarkedReflowScroll,
   isReversedVerticalScroller,

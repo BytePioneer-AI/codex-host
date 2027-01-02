@@ -81,6 +81,7 @@ function sortedAccounts(accounts: Iterable<HarnessAccount>): HarnessAccount[] {
 export interface HarnessAccountsInitialSnapshot {
   readonly accounts?: readonly HarnessAccount[];
   readonly sourceHarnessIds?: readonly HarnessId[];
+  readonly settledAt?: number | undefined;
   readonly shouldSkipHarness?: (harnessId: HarnessId) => boolean;
 }
 
@@ -92,6 +93,8 @@ export function createHarnessAccounts(
   initial?: HarnessAccountsInitialSnapshot,
 ) {
   let accounts: HarnessAccount[] = initial?.accounts ? sortedAccounts(initial.accounts) : [];
+  let settledAt = initial?.settledAt;
+  let identityRevision = 0;
   let sourceHarnessIds = new Set<HarnessId>(initial?.sourceHarnessIds ?? []);
   const sourceHarnessNames = new Map<HarnessId, string>();
   for (const row of accounts) {
@@ -135,6 +138,9 @@ export function createHarnessAccounts(
   };
 
   const clearHarness = (harnessId: HarnessId): void => {
+    // onChange can immediately persist the empty rows, before the replacement read finishes.
+    settledAt = undefined;
+    identityRevision += 1;
     bumpHarnessGeneration(harnessId);
     const next = accounts.filter((account) => account.harnessId !== harnessId);
     if (next.length === accounts.length) return;
@@ -216,7 +222,11 @@ export function createHarnessAccounts(
       return "skipped";
     }
     const client = getClient();
-    if (!client) return "failed";
+    if (!client) {
+      settledAt = undefined;
+      return "failed";
+    }
+    const revision = identityRevision;
     const refreshId = ++currentRefresh;
     const isCurrent = (): boolean => refreshId === currentRefresh && !signal.aborted;
     if (silent) silentRefreshing = true;
@@ -277,7 +287,11 @@ export function createHarnessAccounts(
     } finally {
       if (silent) silentRefreshing = false;
       else refreshing = false;
-      if (isCurrent()) onChange();
+      if (isCurrent()) {
+        // A read that started before an account switch cannot settle the new snapshot.
+        settledAt = outcome === "ok" && revision === identityRevision ? Date.now() : undefined;
+        onChange();
+      }
       const replayAuthRefresh =
         !refreshing &&
         !signal.aborted &&
@@ -354,6 +368,7 @@ export function createHarnessAccounts(
   const refreshAfterAuthChange = async (
     harnessId: HarnessId,
     liveChanged: boolean,
+    options?: { silent?: boolean },
   ): Promise<"ok" | "failed" | "skipped"> => {
     if (liveChanged) {
       clearHarness(harnessId);
@@ -363,8 +378,10 @@ export function createHarnessAccounts(
         return "skipped";
       }
       if (sourceHarnessIds.has(harnessId) && getClient()?.inspectHarnessAccount) {
-        return (await refreshHarness(harnessId, true)) ? "ok" : "failed";
+        return (await refreshHarness(harnessId, !options?.silent)) ? "ok" : "failed";
       }
+      // A legacy Host can only re-read the entire list. Silent reads already coalesce.
+      if (options?.silent) return refresh(false, options);
       // Without a single-Harness probe, retry the forced aggregate read once
       // the in-flight manual refresh has settled rather than dropping it.
       if (refreshing) {
@@ -373,6 +390,28 @@ export function createHarnessAccounts(
       }
     }
     return refresh(true);
+  };
+
+  const reconcileAuthProbe = async (
+    previous: HarnessAuthStatus | undefined,
+    next: HarnessAuthStatus,
+    mode: "initial" | "resync" | "refresh" | "targeted",
+  ): Promise<void> => {
+    const { harnessId } = next;
+    if (
+      harnessId === "codex" ||
+      (!previous && mode !== "targeted") ||
+      !hasHarnessActiveIdentityChanged(previous, next)
+    ) {
+      return;
+    }
+    if (mode === "targeted") {
+      // The row resync already owns the follow-up read.
+      clearHarness(harnessId);
+      return;
+    }
+    // The parallel quota read may already have skipped the old, paused identity.
+    await refreshAfterAuthChange(harnessId, true, { silent: mode !== "refresh" });
   };
 
   return {
@@ -385,10 +424,14 @@ export function createHarnessAccounts(
     get accounts(): readonly HarnessAccount[] {
       return accounts;
     },
+    get settledAt(): number | undefined {
+      return settledAt;
+    },
     get refreshing() {
       return refreshing;
     },
     clearHarness,
+    reconcileAuthProbe,
     refresh,
     refreshAfterAuthChange,
     refreshHarness,

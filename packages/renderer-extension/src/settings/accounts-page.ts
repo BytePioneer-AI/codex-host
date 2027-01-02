@@ -51,6 +51,7 @@ import {
   currentQuotaTarget,
   isStandbyQuotaRow,
   standbyRefreshError,
+  supportsQuotaRefresh,
 } from "./accounts-quota-refresh.js";
 import type { AccountUsageDisplay } from "./accounts-usage.js";
 import type { RendererConnectionDiagnostics } from "./connections-page.js";
@@ -302,9 +303,6 @@ export function createAccountsSettingsPage(
       let codexUsageSettledAt: number | undefined = freshFlags.codexUsage
         ? (cachedSnapshot?.settledAt?.codexUsage ?? cachedSnapshot?.savedAt)
         : undefined;
-      let harnessSettledAt: number | undefined = freshFlags.harnessAccounts
-        ? (cachedSnapshot?.settledAt?.harnessAccounts ?? cachedSnapshot?.savedAt)
-        : undefined;
       let authSettledAt: number | undefined = freshFlags.auth
         ? (cachedSnapshot?.settledAt?.auth ?? cachedSnapshot?.savedAt)
         : undefined;
@@ -326,6 +324,7 @@ export function createAccountsSettingsPage(
             ...(entry.observedAt ? { observedAt: entry.observedAt } : {}),
           };
         }
+        const harnessSettledAt = harnessAccounts.settledAt;
         const settledAt: accountsCache.AccountsPageSettledTimestamps = {
           ...(codexSettledAt !== undefined ? { codex: codexSettledAt } : {}),
           ...(codexUsageSettledAt !== undefined ? { codexUsage: codexUsageSettledAt } : {}),
@@ -550,9 +549,7 @@ export function createAccountsSettingsPage(
                 unavailableHarnesses.delete(candidate.id);
                 const previous = authByHarness.get(candidate.id);
                 authByHarness.set(candidate.id, next);
-                if (only && harnessTelemetry.hasHarnessActiveIdentityChanged(previous, next)) {
-                  harnessAccounts.clearHarness(only);
-                }
+                void harnessAccounts.reconcileAuthProbe(previous, next, only ? "targeted" : mode);
                 writeHarnessAuthCachedStatus(document, "local", candidate.id, next, false);
                 changed = true;
                 const availablePicker = pickerCandidates();
@@ -625,16 +622,12 @@ export function createAccountsSettingsPage(
       };
 
       const syncExternalAuthChange = (harnessId: HarnessId, liveChanged: boolean): void => {
-        if (liveChanged) harnessSettledAt = undefined;
         void harnessAccounts.refreshAfterAuthChange(harnessId, liveChanged).then((outcome) => {
           if (context.signal.aborted || outcome === "skipped") return;
           harnessLoadSettled = true;
           if (outcome === "ok") {
-            if (!liveChanged) harnessSettledAt = Date.now();
             hasLiveUpdate = true;
             persistSnapshot();
-          } else {
-            harnessSettledAt = undefined;
           }
           render();
         });
@@ -1567,6 +1560,7 @@ export function createAccountsSettingsPage(
 
         const quotaRefreshFor = (item: UnifiedExternalAccountRow) => {
           const { harnessId, accountId, authStatus } = item;
+          if (!supportsQuotaRefresh(item)) return;
           const busy = pendingActions.has(harnessId);
           if (accountId && isStandbyQuotaRow(item)) {
             if (
@@ -2022,6 +2016,9 @@ export function createAccountsSettingsPage(
         },
         {
           ...(cachedSnapshot?.harnessAccounts ? { accounts: cachedSnapshot.harnessAccounts } : {}),
+          settledAt: freshFlags.harnessAccounts
+            ? (cachedSnapshot?.settledAt?.harnessAccounts ?? cachedSnapshot?.savedAt)
+            : undefined,
           ...(cachedSnapshot?.sourceHarnessIds
             ? { sourceHarnessIds: cachedSnapshot.sourceHarnessIds }
             : {}),
@@ -2039,12 +2036,9 @@ export function createAccountsSettingsPage(
           if (context.signal.aborted || outcome === "skipped") return;
           harnessLoadSettled = true;
           if (outcome === "ok") {
-            harnessSettledAt = Date.now();
             hasLiveUpdate = true;
             deviceQuota?.harnessesChanged?.();
             persistSnapshot();
-          } else {
-            harnessSettledAt = undefined;
           }
           render();
         });

@@ -387,7 +387,7 @@ export function mapQwenCodeHistory(
 function sanitizeCwd(cwd: string): string {
   return (process.platform === "win32" ? cwd.toLowerCase() : cwd).replace(/[^a-zA-Z0-9]/g, "-");
 }
-function resolveQwenDirectory(value: string, cwd: string): string {
+export function resolveQwenDirectory(value: string, cwd: string): string {
   const expanded =
     value === "~" || value.startsWith("~/") || value.startsWith("~\\")
       ? path.join(

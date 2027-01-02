@@ -45,6 +45,14 @@ export function standbyRefreshError(
   return undefined;
 }
 
+/** Qwen Code exposes weekly quota for native subscriptions, not API keys or Coding Plans. */
+export function supportsQuotaRefresh(item: UnifiedExternalAccountRow): boolean {
+  if (item.harnessId !== "qwen-code" || item.telemetry) return true;
+  return (
+    item.authStatus?.accounts.find((entry) => entry.id === item.accountId)?.authKind === "oauth"
+  );
+}
+
 export function isStandbyQuotaRow(item: UnifiedExternalAccountRow): boolean {
   return !item.telemetry && !item.isCurrent && item.authStatus?.mode === "single-slot";
 }

@@ -54,6 +54,17 @@
   text-underline-offset: 4px;
 }
 
+@media (pointer: coarse) {
+  .tabs {
+    margin-block: 7px;
+  }
+
+  .tabs .tab {
+    min-height: 44px;
+    margin-block: -7px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .indicator,
   .tab {

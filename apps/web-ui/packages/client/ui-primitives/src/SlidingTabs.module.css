@@ -465,10 +465,47 @@
 @media (pointer: coarse) {
   .root[data-size] {
     --dsh-st-h: 44px;
+    --dsh-st-inset: 7px;
+  }
+
+  .option {
+    min-width: 44px;
+  }
+
+  /* Let the observed content box follow the pill, so pointer changes remeasure widths. */
+  .content {
+    height: calc(100% - 2 * var(--dsh-st-inset));
+  }
+
+  .root[data-variant="ghost"] :is(.scroller, .option) {
+    border-radius: 0;
+  }
+
+  /* Keep the buttons and horizontal scroll area full height. Only inset the paint. */
+  .root:not([data-variant="underline"]) .pill {
+    inset-block: var(--dsh-st-inset);
   }
 
   .root[data-variant="tray"][data-size] {
-    --dsh-st-h: 48px;
+    --dsh-st-h: calc(44px + 2 * var(--dsh-st-pad));
+    margin-block: var(--dsh-st-inset);
+  }
+
+  .root[data-variant="tray"] .scroller {
+    margin-block: calc(-1 * var(--dsh-st-inset));
+  }
+
+  .root[data-variant="buttons"] .option {
+    box-shadow: none;
+  }
+
+  .root[data-variant="buttons"] .option::before {
+    content: "";
+    position: absolute;
+    inset: var(--dsh-st-inset) 0;
+    border: var(--dsw-hairline-width) solid var(--dsh-st-line);
+    border-radius: inherit;
+    pointer-events: none;
   }
 
   .root[data-variant="underline"] .option {

@@ -183,8 +183,19 @@
 
 @media (pointer: coarse) {
   .trigger {
-    width: 44px;
-    height: 44px;
+    margin: 6px;
+  }
+
+  .trigger::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+
+  /* Keep the count at the edge of the touch target, clear of the filter icon. */
+  .activeBadge {
+    top: -5px;
+    right: -5px;
   }
 
   .optionRow {

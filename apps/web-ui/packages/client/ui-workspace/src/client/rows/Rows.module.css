@@ -1274,6 +1274,14 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
+@media (pointer: coarse) {
+  /* Two-line summaries need the full surface behind both lines. */
+  :is(.projectRow[aria-current="location"], .sessionRow.selected:not(:has(> [data-thread-summary])))
+    > .rowSurface {
+    inset-block: 6px;
+  }
+}
+
 :global([data-phone-drawer]) .rowActions,
 :global([data-phone-drawer]) .rowActions::before {
   background: transparent;

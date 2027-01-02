@@ -78,6 +78,18 @@
   outline-offset: -2px;
 }
 
+@media (pointer: coarse) {
+  /* Keep the 28px indicator and let each button span the full touch row. */
+  .control {
+    margin-block: 4px;
+  }
+
+  .tab {
+    min-height: 44px;
+    margin-block: -8px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .indicator,
   .tab {

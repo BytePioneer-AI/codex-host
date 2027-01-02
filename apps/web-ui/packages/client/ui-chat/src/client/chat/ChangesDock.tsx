@@ -1,5 +1,5 @@
 /** Light "N files changed +X -Y" strip above the composer while a Turn runs. */
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { ChangeStat } from "./ChangeStat.tsx";
 import { baseName, sumChanges, useTurnFileChanges } from "./turn-file-changes.ts";
@@ -16,6 +16,8 @@ export const ChangesDock = memo(function ChangesDock({
   useProjection,
   t,
 }: PropsRuntime<"conversation.input.dock"> & PropsLocale<"chat">) {
+  const [open, setOpen] = useState(false);
+  const mousePress = useRef(false);
   const running = useSession((s) => s.running);
   const nodeStore = useChat((s) => s.nodes);
   const turn = useChat((s) => s.navigation.items().at(-1)?.turn);
@@ -24,7 +26,7 @@ export const ChangesDock = memo(function ChangesDock({
   const { added, removed } = sumChanges(files);
   return (
     <div className={css.root}>
-      <div className={css.anchor} tabIndex={0}>
+      <div className={css.anchor} data-open={open || undefined}>
         <ul className={css.list}>
           {files.map((file) => (
             <li key={file.path} className={css.file}>
@@ -33,10 +35,30 @@ export const ChangesDock = memo(function ChangesDock({
             </li>
           ))}
         </ul>
-        <div className={css.pill} role="status">
-          <span>{t("chat.filesChanged", { count: files.length })}</span>
-          <ChangeStat added={added} removed={removed} />
-        </div>
+        {/* Tap and Enter/Space toggle the list; a mouse already gets it on hover. */}
+        <button
+          type="button"
+          className={css.pill}
+          aria-expanded={open}
+          onPointerDown={(event) => {
+            mousePress.current = event.pointerType === "mouse";
+          }}
+          onClick={() => {
+            if (mousePress.current) {
+              mousePress.current = false;
+              return;
+            }
+            setOpen((value) => !value);
+          }}
+          onBlur={() => {
+            setOpen(false);
+          }}
+        >
+          <span className={css.summary} role="status">
+            <span>{t("chat.filesChanged", { count: files.length })}</span>
+            <ChangeStat added={added} removed={removed} />
+          </span>
+        </button>
       </div>
     </div>
   );

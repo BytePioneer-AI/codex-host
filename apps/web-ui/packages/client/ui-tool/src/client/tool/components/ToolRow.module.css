@@ -193,6 +193,14 @@
   transform: translateY(0);
 }
 
+/* Touch has no hover to reveal it, so keep it visible. */
+@media (hover: none) {
+  .inspectButton {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .inspectButton:active {
   transform: scale(0.95);
 }

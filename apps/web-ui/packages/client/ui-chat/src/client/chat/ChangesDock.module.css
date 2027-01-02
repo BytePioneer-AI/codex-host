@@ -11,7 +11,7 @@
   corner-shape: round;
 }
 
-.anchor:focus-visible {
+.pill:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
@@ -23,6 +23,7 @@
   align-items: center;
   gap: 8px;
   max-width: 100%;
+  margin: 0;
   padding: 4px 12px;
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
@@ -33,6 +34,7 @@
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-panel);
   color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
   font-size: var(--dsw-font-xs-13-font-size);
   line-height: var(--dsw-font-xs-13-line-height);
   font-variant-numeric: tabular-nums;
@@ -40,6 +42,13 @@
   --dsh-change-stat-font-size: inherit;
   --dsw-alias-state-success-primary: var(--dsw-alias-file-diff-added-marker);
   --dsw-alias-state-error-primary: var(--dsw-alias-file-diff-deleted-marker);
+}
+
+.summary {
+  display: inline-flex;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
 }
 
 .list {
@@ -74,7 +83,7 @@
     visibility 0s linear var(--dsw-duration-fast);
 }
 
-.anchor:is(:hover, :focus-visible) .list {
+.anchor:is(:hover, :has(:focus-visible), [data-open]) .list {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;

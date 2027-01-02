@@ -6,6 +6,7 @@ struct SessionContainerView: View {
     let hostID: UUID
 
     @State private var isShowingSwitcher = false
+    @State private var pendingOpenSwitcherAfterSettingsDismiss = false
     @State private var sessionStatus: SessionWebViewController.SessionStatus = .connecting
     @State private var chromeTheme: WebChromeTheme?
     @StateObject private var settingsSession = NativeSettingsSession()
@@ -27,12 +28,11 @@ struct SessionContainerView: View {
                 onOpenHostSwitcher: {
                     appState.reloadHosts()
                     if settingsSession.isPresented {
-                        // One sheet at a time: close settings, then show the switcher.
+                        // One sheet at a time: wait for settings' onDismiss before presenting the switcher.
+                        pendingOpenSwitcherAfterSettingsDismiss = true
                         settingsSession.dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                            isShowingSwitcher = true
-                        }
                     } else {
+                        pendingOpenSwitcherAfterSettingsDismiss = false
                         isShowingSwitcher = true
                     }
                 },
@@ -67,6 +67,10 @@ struct SessionContainerView: View {
         .preferredColorScheme(preferredScheme)
         .sheet(isPresented: $settingsSession.isPresented, onDismiss: {
             settingsSession.didDismiss()
+            if pendingOpenSwitcherAfterSettingsDismiss {
+                pendingOpenSwitcherAfterSettingsDismiss = false
+                isShowingSwitcher = true
+            }
         }) {
             NativeSettingsSheet(session: settingsSession, appState: appState)
                 .presentationDetents([.large])

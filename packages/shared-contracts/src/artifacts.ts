@@ -586,3 +586,126 @@ export const artifactOpenLocalResultSchema = z.object({
   source: z.enum(["workspace", "materialized"]),
   path: nonblankString,
 });
+
+export const ARTIFACT_POLICY_AGENT_IDS = ["antigravity", "claude-code", "codex", "hermes"] as const;
+export type ArtifactPolicyAgentId = (typeof ARTIFACT_POLICY_AGENT_IDS)[number];
+
+export const artifactPolicyAgentIdSchema = z.enum(ARTIFACT_POLICY_AGENT_IDS);
+
+export const artifactPolicyStatusSchema = z.enum([
+  "not_installed",
+  "unconfigured",
+  "enabled",
+  "outdated",
+]);
+export type ArtifactPolicyStatus = z.infer<typeof artifactPolicyStatusSchema>;
+
+export const artifactAgentPolicyEntrySchema = z.object({
+  id: artifactPolicyAgentIdSchema,
+  displayName: nonblankString,
+  configPath: nonblankString,
+  detected: z.boolean(),
+  status: artifactPolicyStatusSchema,
+});
+export type ArtifactAgentPolicyEntry = z.infer<typeof artifactAgentPolicyEntrySchema>;
+
+export const artifactAgentPolicyScanParamsSchema = z.object({});
+export type ArtifactAgentPolicyScanParams = z.infer<typeof artifactAgentPolicyScanParamsSchema>;
+
+export const artifactAgentPolicyScanResultSchema = z.object({
+  agents: z.array(artifactAgentPolicyEntrySchema),
+});
+export type ArtifactAgentPolicyScanResult = z.infer<typeof artifactAgentPolicyScanResultSchema>;
+
+export const artifactAgentPolicyApplyParamsSchema = z.object({
+  enableAgentIds: z.array(artifactPolicyAgentIdSchema).default([]),
+  disableAgentIds: z.array(artifactPolicyAgentIdSchema).default([]),
+});
+export type ArtifactAgentPolicyApplyParams = z.infer<typeof artifactAgentPolicyApplyParamsSchema>;
+
+export const artifactAgentPolicyApplyResultSchema = z.object({
+  updated: z.array(
+    z.object({
+      id: artifactPolicyAgentIdSchema,
+      action: z.enum(["enabled", "updated", "disabled", "unchanged"]),
+      configPath: nonblankString,
+    }),
+  ),
+  agents: z.array(artifactAgentPolicyEntrySchema),
+});
+export type ArtifactAgentPolicyApplyResult = z.infer<typeof artifactAgentPolicyApplyResultSchema>;
+
+export const artifactScanSessionsParamsSchema = z.object({
+  sinceDays: z.number().int().positive().max(3650).nullable().optional(),
+});
+export type ArtifactScanSessionsParams = z.infer<typeof artifactScanSessionsParamsSchema>;
+
+export const artifactSessionCandidateSchema = z.object({
+  relPath: artifactRelPathSchema,
+  kind: artifactKindSchema,
+  title: z.string().min(1).max(ARTIFACT_TITLE_MAX_CHARS),
+  byteLength: z.number().int().nonnegative(),
+  bindable: z.boolean(),
+  alreadyBound: z.boolean(),
+});
+export type ArtifactSessionCandidate = z.infer<typeof artifactSessionCandidateSchema>;
+
+export const artifactScannedSessionSchema = z.object({
+  threadId: z.string().nullable(),
+  title: z.string(),
+  harnessId: z.string().nullable(),
+  projectPath: nonblankString,
+  updatedAt: z.string().nullable(),
+  candidates: z.array(artifactSessionCandidateSchema),
+});
+export type ArtifactScannedSession = z.infer<typeof artifactScannedSessionSchema>;
+
+export const artifactScanSessionsResultSchema = z.object({
+  sessions: z.array(artifactScannedSessionSchema),
+});
+export type ArtifactScanSessionsResult = z.infer<typeof artifactScanSessionsResultSchema>;
+
+export const artifactImportBatchItemSchema = z.object({
+  projectPath: nonblankString,
+  relPath: artifactRelPathSchema,
+  title: artifactTitleSchema.optional(),
+  kind: artifactKindSchema.optional(),
+  originThreadId: z.string().nullable().optional(),
+  bindWorkspace: z.boolean().optional(),
+});
+export type ArtifactImportBatchItem = z.infer<typeof artifactImportBatchItemSchema>;
+
+export const artifactImportWorkspaceBatchParamsSchema = z.object({
+  items: z.array(artifactImportBatchItemSchema).min(1).max(200),
+});
+export type ArtifactImportWorkspaceBatchParams = z.infer<
+  typeof artifactImportWorkspaceBatchParamsSchema
+>;
+
+export const artifactImportWorkspaceBatchResultSchema = z.object({
+  imported: z.array(
+    z.object({
+      projectPath: nonblankString,
+      relPath: artifactRelPathSchema,
+      artifactId: artifactIdSchema,
+      bound: z.boolean(),
+    }),
+  ),
+  skipped: z.array(
+    z.object({
+      projectPath: nonblankString,
+      relPath: artifactRelPathSchema,
+      reason: nonblankString,
+    }),
+  ),
+  failed: z.array(
+    z.object({
+      projectPath: nonblankString,
+      relPath: artifactRelPathSchema,
+      error: nonblankString,
+    }),
+  ),
+});
+export type ArtifactImportWorkspaceBatchResult = z.infer<
+  typeof artifactImportWorkspaceBatchResultSchema
+>;

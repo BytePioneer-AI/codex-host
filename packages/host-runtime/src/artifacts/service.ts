@@ -1,4 +1,5 @@
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { resolveDefaultEntryPathForKind, type ScannableThreadSource } from "./session-scanner.js";
 import path from "node:path";
 
 import {
@@ -127,6 +128,7 @@ export interface ArtifactsServiceOptions {
         roomId?: GroupRoomId,
       ) => Promise<ResolvedArtifactGroupContext | null>)
     | undefined;
+  readonly listScannableSessions?: (() => Promise<readonly ScannableThreadSource[]>) | undefined;
   readonly sweepIntervalMs?: number | undefined;
   readonly now?: (() => Date) | undefined;
   readonly diagnose?: ((error: unknown) => void) | undefined;
@@ -231,40 +233,6 @@ function invalid(message: string, details?: Record<string, unknown>): Delegation
 
 function forbidden(message: string): DelegationControlError {
   return new DelegationControlError("FORBIDDEN", message);
-}
-
-function resolveDefaultEntryPathForKind(kind: ArtifactKind, filePaths: readonly string[]): string {
-  if (kind === "document") {
-    if (filePaths.includes("document.md")) return "document.md";
-    const matched = filePaths.find((filePath) =>
-      /\.(?:md|markdown|pdf|docx|pptx)$/iu.test(filePath),
-    );
-    return matched ?? filePaths[0] ?? "document.md";
-  }
-  if (kind === "diagram") {
-    for (const preferred of ["diagram.mmd", "diagram.svg", "diagram.excalidraw", "diagram.html"]) {
-      if (filePaths.includes(preferred)) return preferred;
-    }
-    const matched = filePaths.find((filePath) =>
-      /\.(?:mmd|mermaid|svg|excalidraw)$/iu.test(filePath),
-    );
-    return matched ?? filePaths[0] ?? "diagram.mmd";
-  }
-  if (kind === "web") {
-    for (const preferred of ["index.html", "App.tsx", "App.jsx"]) {
-      if (filePaths.includes(preferred)) return preferred;
-    }
-    const matched = filePaths.find((filePath) => /\.(?:html|htm|tsx|jsx)$/iu.test(filePath));
-    return matched ?? filePaths[0] ?? "index.html";
-  }
-  if (kind === "data") {
-    const matched = filePaths.find((filePath) =>
-      /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(filePath),
-    );
-    return matched ?? filePaths[0] ?? "data.json";
-  }
-  const matched = filePaths.find((filePath) => /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(filePath));
-  return matched ?? filePaths[0] ?? "image.png";
 }
 
 /**
@@ -1475,6 +1443,15 @@ export class ArtifactsService {
 
   sweepTrash(nowMs?: number): Promise<SweepArtifactsTrashResult> {
     return this.#store.sweepTrash(nowMs);
+  }
+
+  getScannerContext() {
+    return {
+      store: this.#store,
+      listScannableSessions: this.#options.listScannableSessions,
+      emitChanged: (event: ArtifactsChangedPayload) => this.#emitChanged(event),
+      now: this.#options.now,
+    };
   }
 
   close(): void {

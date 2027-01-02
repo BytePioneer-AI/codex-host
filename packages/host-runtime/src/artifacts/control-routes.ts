@@ -2,17 +2,22 @@ import { ArtifactsStoreError, type ArtifactPatchInput } from "@codexhost/mapping
 import {
   ARTIFACT_COMMENT_MAX_CHARS,
   ARTIFACT_ERROR_CODES,
+  artifactAgentPolicyApplyParamsSchema,
   artifactCommentIdSchema,
   artifactIdSchema,
+  artifactImportWorkspaceBatchParamsSchema,
   artifactKindSchema,
   artifactListParamsSchema,
   artifactListVersionsParamsSchema,
   artifactReadFileParamsSchema,
+  artifactScanSessionsParamsSchema,
   hostThreadIdSchema,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError, type DelegationCallerAuthContext } from "../delegation-types.js";
+import { applyAgentPolicies, scanAgentPolicies } from "./agent-policy.js";
+import { importWorkspaceBatch, scanHistoricalSessionDeliverables } from "./session-scanner.js";
 import type {
   ArtifactsService,
   CliArtifactDiskFileInput,
@@ -29,6 +34,10 @@ export const ARTIFACTS_CLI_DELETE = "/v1/artifacts/delete";
 export const ARTIFACTS_CLI_COMMENTS_LIST = "/v1/artifacts/comments/list";
 export const ARTIFACTS_CLI_COMMENTS_REPLY = "/v1/artifacts/comments/reply";
 export const ARTIFACTS_CLI_COMMENTS_RESOLVE = "/v1/artifacts/comments/resolve";
+export const ARTIFACTS_CLI_POLICY_SCAN = "/v1/artifacts/policy/scan";
+export const ARTIFACTS_CLI_POLICY_APPLY = "/v1/artifacts/policy/apply";
+export const ARTIFACTS_CLI_SESSIONS_SCAN = "/v1/artifacts/sessions/scan";
+export const ARTIFACTS_CLI_SESSIONS_IMPORT = "/v1/artifacts/sessions/import";
 
 const ARTIFACTS_POST_ROUTES = new Set<string>([
   ARTIFACTS_CLI_CREATE,
@@ -41,6 +50,10 @@ const ARTIFACTS_POST_ROUTES = new Set<string>([
   ARTIFACTS_CLI_COMMENTS_LIST,
   ARTIFACTS_CLI_COMMENTS_REPLY,
   ARTIFACTS_CLI_COMMENTS_RESOLVE,
+  ARTIFACTS_CLI_POLICY_SCAN,
+  ARTIFACTS_CLI_POLICY_APPLY,
+  ARTIFACTS_CLI_SESSIONS_SCAN,
+  ARTIFACTS_CLI_SESSIONS_IMPORT,
 ]);
 
 export type ArtifactsCliApi = Pick<
@@ -56,6 +69,7 @@ export type ArtifactsCliApi = Pick<
   | "listCommentsFromCli"
   | "replyCommentFromCli"
   | "resolveCommentFromCli"
+  | "getScannerContext"
 >;
 
 function invalid(message: string, details?: Record<string, unknown>): DelegationControlError {
@@ -456,6 +470,40 @@ export async function routeArtifactsPostRequest(
         commentId: parsedCommentId.data,
         ...(body.resolved !== undefined ? { resolved: body.resolved } : {}),
         ...(body.roomId !== undefined ? { roomId: body.roomId } : {}),
+      });
+    }
+
+    if (route === ARTIFACTS_CLI_POLICY_SCAN) {
+      return scanAgentPolicies();
+    }
+
+    if (route === ARTIFACTS_CLI_POLICY_APPLY) {
+      const parsed = artifactAgentPolicyApplyParamsSchema.safeParse(body);
+      if (!parsed.success) throw invalid("Invalid agent policy apply parameters");
+      return applyAgentPolicies(parsed.data);
+    }
+
+    if (route === ARTIFACTS_CLI_SESSIONS_SCAN) {
+      const parsed = artifactScanSessionsParamsSchema.safeParse(body);
+      if (!parsed.success) throw invalid("Invalid session scan parameters");
+      const ctx = artifacts.getScannerContext();
+      const sessions = ctx.listScannableSessions ? await ctx.listScannableSessions() : [];
+      return scanHistoricalSessionDeliverables({
+        sessions,
+        store: ctx.store,
+        sinceDays: parsed.data.sinceDays,
+        ...(ctx.now ? { now: ctx.now } : {}),
+      });
+    }
+
+    if (route === ARTIFACTS_CLI_SESSIONS_IMPORT) {
+      const parsed = artifactImportWorkspaceBatchParamsSchema.safeParse(body);
+      if (!parsed.success) throw invalid("Invalid batch import parameters");
+      const ctx = artifacts.getScannerContext();
+      return await importWorkspaceBatch({
+        items: parsed.data.items,
+        store: ctx.store,
+        emitChanged: ctx.emitChanged,
       });
     }
 

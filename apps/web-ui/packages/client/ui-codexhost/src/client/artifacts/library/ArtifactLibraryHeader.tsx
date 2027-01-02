@@ -4,8 +4,10 @@ import clsx from "clsx";
 import {
   AltArrowLeftIcon,
   CheckSquareIcon,
+  FolderWithFilesIcon,
   Grid2x2Icon,
   ListUnorderedIcon,
+  SettingsIcon,
   TrashBinTrashIcon,
 } from "@solar-icons/react/linear";
 import { Button, SearchField, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -54,6 +56,8 @@ export interface ArtifactLibraryHeaderProps {
   readonly onShowTemplates: () => void;
   readonly onCreateBlank: (kind: "document" | "diagram", customTitle?: string) => void;
   readonly onCreateDraft: (prompt: string) => void;
+  readonly onOpenPolicyModal?: (() => void) | undefined;
+  readonly onOpenScanModal?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
   readonly t: ArtifactsTranslate;
 }
@@ -84,6 +88,8 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
   onShowTemplates,
   onCreateBlank,
   onCreateDraft,
+  onOpenPolicyModal,
+  onOpenScanModal,
   onClose,
   t,
 }: ArtifactLibraryHeaderProps): ReactNode {
@@ -132,6 +138,34 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
             onCreateDraft={onCreateDraft}
             t={t}
           />
+
+          {onOpenScanModal !== undefined && (
+            <Tooltip label={t("scan.buttonLabel")} side="bottom" portal>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={t("scan.buttonLabel")}
+                data-artifacts-scan-sessions=""
+                onClick={onOpenScanModal}
+              >
+                <UiIcon icon={FolderWithFilesIcon} size={16} />
+              </button>
+            </Tooltip>
+          )}
+
+          {onOpenPolicyModal !== undefined && (
+            <Tooltip label={t("policy.buttonLabel")} side="bottom" portal>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={t("policy.buttonLabel")}
+                data-artifacts-agent-policy=""
+                onClick={onOpenPolicyModal}
+              >
+                <UiIcon icon={SettingsIcon} size={16} />
+              </button>
+            </Tooltip>
+          )}
 
           <Tooltip label={t("kind.trash")} side="bottom" portal>
             <button

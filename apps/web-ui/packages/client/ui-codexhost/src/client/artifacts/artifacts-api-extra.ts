@@ -1,5 +1,7 @@
 /** Wave 2, 3, and 4 RPC wrappers: UI Card promote, annotations, workspace sync, and sharing. */
 import {
+  ARTIFACTS_AGENT_POLICY_APPLY_METHOD,
+  ARTIFACTS_AGENT_POLICY_SCAN_METHOD,
   ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
   ARTIFACTS_COMMENTS_DELETE_DRAFT_METHOD,
   ARTIFACTS_COMMENTS_LIST_METHOD,
@@ -7,8 +9,10 @@ import {
   ARTIFACTS_COMMENTS_REPLY_METHOD,
   ARTIFACTS_COMMENTS_RESOLVE_METHOD,
   ARTIFACTS_COMMENTS_UPDATE_DRAFT_METHOD,
+  ARTIFACTS_IMPORT_WORKSPACE_BATCH_METHOD,
   ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
+  ARTIFACTS_SCAN_SESSIONS_METHOD,
   ARTIFACTS_SHARE_LIST_METHOD,
   ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_CLEAR_METHOD,
@@ -21,14 +25,20 @@ import {
   ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
   ARTIFACTS_SHARE_UPDATE_METHOD,
   ARTIFACTS_WORKSPACE_SYNC_METHOD,
+  type ArtifactAgentPolicyApplyResult,
+  type ArtifactAgentPolicyScanResult,
   type ArtifactCommentAnchor,
   type ArtifactCommentRecord,
   type ArtifactCommentStatus,
   type ArtifactCommentTargetScope,
   type ArtifactCommentsListResult,
   type ArtifactDetail,
+  type ArtifactImportBatchItem,
+  type ArtifactImportWorkspaceBatchResult,
   type ArtifactListBySourceUiCardsResult,
+  type ArtifactPolicyAgentId,
   type ArtifactPromoteFromUiCardResult,
+  type ArtifactScanSessionsResult,
   type ArtifactShareAccessMode,
   type ArtifactShareOfficialProfile,
   type ArtifactShareProvider,
@@ -687,4 +697,55 @@ export async function triggerArtifactLocalOpen(params: {
     params.onNotify?.(params.labels.openLocalFailed);
     return false;
   }
+}
+
+/* ==================== Agent Policy & Historical Session Scanner ==================== */
+
+export async function scanArtifactAgentPolicies(
+  signal?: AbortSignal,
+): Promise<ArtifactAgentPolicyScanResult> {
+  return callArtifactsRpc<ArtifactAgentPolicyScanResult>(
+    ARTIFACTS_AGENT_POLICY_SCAN_METHOD,
+    {},
+    signal,
+  );
+}
+
+export async function applyArtifactAgentPolicies(
+  input: {
+    readonly enableAgentIds: readonly ArtifactPolicyAgentId[];
+    readonly disableAgentIds?: readonly ArtifactPolicyAgentId[] | undefined;
+  },
+  signal?: AbortSignal,
+): Promise<ArtifactAgentPolicyApplyResult> {
+  return callArtifactsRpc<ArtifactAgentPolicyApplyResult>(
+    ARTIFACTS_AGENT_POLICY_APPLY_METHOD,
+    {
+      enableAgentIds: [...input.enableAgentIds],
+      disableAgentIds: [...(input.disableAgentIds ?? [])],
+    },
+    signal,
+  );
+}
+
+export async function scanHistoricalArtifactSessions(
+  sinceDays?: number | null,
+  signal?: AbortSignal,
+): Promise<ArtifactScanSessionsResult> {
+  return callArtifactsRpc<ArtifactScanSessionsResult>(
+    ARTIFACTS_SCAN_SESSIONS_METHOD,
+    sinceDays !== undefined && sinceDays !== null ? { sinceDays } : {},
+    signal,
+  );
+}
+
+export async function importArtifactWorkspaceBatch(
+  items: readonly ArtifactImportBatchItem[],
+  signal?: AbortSignal,
+): Promise<ArtifactImportWorkspaceBatchResult> {
+  return callArtifactsRpc<ArtifactImportWorkspaceBatchResult>(
+    ARTIFACTS_IMPORT_WORKSPACE_BATCH_METHOD,
+    { items: [...items] },
+    signal,
+  );
 }

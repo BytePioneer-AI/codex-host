@@ -7,12 +7,17 @@ import {
   ARTIFACT_INLINE_FILE_MAX_BYTES,
   formatArtifactLink,
   inferArtifactKindFromPath,
+  type ArtifactAgentPolicyApplyResult,
+  type ArtifactAgentPolicyScanResult,
   type ArtifactCommentRecord,
   type ArtifactCommentsListResult,
   type ArtifactDetail,
+  type ArtifactImportWorkspaceBatchResult,
   type ArtifactListResult,
   type ArtifactListVersionsResult,
+  type ArtifactPolicyAgentId,
   type ArtifactReadFileResult,
+  type ArtifactScanSessionsResult,
   type ArtifactSummary,
   type ArtifactVersionSummary,
 } from "@codexhost/shared-contracts";
@@ -33,8 +38,12 @@ import {
   ARTIFACTS_CLI_CREATE,
   ARTIFACTS_CLI_DELETE,
   ARTIFACTS_CLI_LIST,
+  ARTIFACTS_CLI_POLICY_APPLY,
+  ARTIFACTS_CLI_POLICY_SCAN,
   ARTIFACTS_CLI_READ,
   ARTIFACTS_CLI_RESTORE,
+  ARTIFACTS_CLI_SESSIONS_IMPORT,
+  ARTIFACTS_CLI_SESSIONS_SCAN,
   ARTIFACTS_CLI_UPDATE,
   ARTIFACTS_CLI_VERSIONS,
 } from "./control-routes.js";
@@ -44,7 +53,7 @@ import type {
   DeleteArtifactFromCliResult,
 } from "./service.js";
 
-export const ARTIFACT_CLI_HELP = `usage: codexhost artifact <create|update|read|list|versions|restore|delete|comments> [options]
+export const ARTIFACT_CLI_HELP = `usage: codexhost artifact <create|update|read|list|versions|restore|delete|comments|policy|scan-sessions> [options]
 
 Create, read, patch, version, restore, remove, and respond to comments on CodexHost Artifacts inside a managed session.
 Requires CODEXHOST_THREAD_ID (or CODEX_THREAD_ID in native Codex), CODEXHOST_RUNTIME_TOKEN, and CODEXHOST_RUNTIME_ENDPOINT.
@@ -57,7 +66,9 @@ Commands:
   versions  List version history for an Artifact
   restore   Append a new version restored from a prior version
   delete    Unregister a workspace-bound Artifact or move a self-hosted Artifact to Trash
-  comments  List, reply to, or resolve sent user comments on an Artifact
+  comments       List, reply to, or resolve sent user comments on an Artifact
+  policy         Scan local Agents or apply/disable Artifacts auto-bind policy
+  scan-sessions  Scan historical sessions for deliverables and optionally bind them
 
 Run \`codexhost artifact <command> --help\` for detailed usage.
 `;
@@ -698,7 +709,9 @@ export async function runArtifactCli(input: {
     command !== "versions" &&
     command !== "restore" &&
     command !== "delete" &&
-    command !== "comments"
+    command !== "comments" &&
+    command !== "policy" &&
+    command !== "scan-sessions"
   ) {
     throw invalid(
       `Unknown artifact command '${command ?? ""}'. Run \`codexhost artifact --help\`.`,
@@ -1222,6 +1235,110 @@ export async function runArtifactCli(input: {
       fetchImpl: input.fetchImpl,
     });
     return asJson ? `${JSON.stringify(result, null, 2)}\n` : formatCommentText(result);
+  }
+
+  if (command === "policy") {
+    const sub = parsed.positionals[0];
+    if (sub === "scan") {
+      rejectUnknownOptions(parsed, [], ["--json", "--format"]);
+      const result = await postControlRequest<ArtifactAgentPolicyScanResult>({
+        endpoint: session.endpoint,
+        token: session.token,
+        route: ARTIFACTS_CLI_POLICY_SCAN,
+        body: { threadId: session.threadId },
+        fetchImpl: input.fetchImpl,
+      });
+      if (asJson) return `${JSON.stringify(result, null, 2)}\n`;
+      return result.agents
+        .map((a) => `${a.id}\t${a.status}\t${a.configPath}`)
+        .join("\n")
+        .concat("\n");
+    }
+    if (sub === "apply") {
+      rejectUnknownOptions(parsed, ["--enable", "--disable", "--format"], ["--json"]);
+      const parseIds = (raw: string | undefined): ArtifactPolicyAgentId[] =>
+        (raw ?? "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s): s is ArtifactPolicyAgentId => s.length > 0);
+      const enableAgentIds = parseIds(parsed.options.get("--enable"));
+      const disableAgentIds = parseIds(parsed.options.get("--disable"));
+      if (enableAgentIds.length === 0 && disableAgentIds.length === 0) {
+        throw invalid("artifact policy apply requires --enable <ids> and/or --disable <ids>");
+      }
+      const result = await postControlRequest<ArtifactAgentPolicyApplyResult>({
+        endpoint: session.endpoint,
+        token: session.token,
+        route: ARTIFACTS_CLI_POLICY_APPLY,
+        body: { threadId: session.threadId, enableAgentIds, disableAgentIds },
+        fetchImpl: input.fetchImpl,
+      });
+      if (asJson) return `${JSON.stringify(result, null, 2)}\n`;
+      return result.updated
+        .map((u) => `${u.id}: ${u.action} (${u.configPath})`)
+        .join("\n")
+        .concat("\n");
+    }
+    throw invalid(
+      "Usage: codexhost artifact policy <scan|apply> [--enable a,b] [--disable c] [--json]",
+    );
+  }
+
+  if (command === "scan-sessions") {
+    rejectUnknownOptions(parsed, ["--since", "--format"], ["--apply", "--json"]);
+    const sinceRaw = parsed.options.get("--since");
+    let sinceDays: number | null = null;
+    if (sinceRaw && sinceRaw !== "all") {
+      const m = /^(\d+)d?$/u.exec(sinceRaw.trim());
+      if (!m) throw invalid("--since must be <N>d, <N>, or all");
+      sinceDays = Number(m[1]);
+    }
+    const scanResult = await postControlRequest<ArtifactScanSessionsResult>({
+      endpoint: session.endpoint,
+      token: session.token,
+      route: ARTIFACTS_CLI_SESSIONS_SCAN,
+      body: { threadId: session.threadId, sinceDays },
+      fetchImpl: input.fetchImpl,
+    });
+    if (!parsed.flags.has("--apply")) {
+      if (asJson) return `${JSON.stringify(scanResult, null, 2)}\n`;
+      const lines: string[] = [];
+      for (const s of scanResult.sessions) {
+        lines.push(`${s.projectPath} (${s.candidates.length} files)`);
+        for (const c of s.candidates) {
+          lines.push(
+            `  [${c.alreadyBound ? "bound" : c.bindable ? "bindable" : "self-hosted"}] ${c.relPath} (${c.kind})`,
+          );
+        }
+      }
+      return lines.length > 0 ? `${lines.join("\n")}\n` : "No candidate deliverables found.\n";
+    }
+    const items = scanResult.sessions.flatMap((s) =>
+      s.candidates
+        .filter((c) => !c.alreadyBound)
+        .map((c) => ({
+          projectPath: s.projectPath,
+          relPath: c.relPath,
+          title: c.title,
+          kind: c.kind,
+          originThreadId: s.threadId,
+          bindWorkspace: c.bindable,
+        })),
+    );
+    if (items.length === 0) {
+      return asJson
+        ? `${JSON.stringify({ imported: [], skipped: [], failed: [] }, null, 2)}\n`
+        : "All candidate deliverables are already bound.\n";
+    }
+    const importResult = await postControlRequest<ArtifactImportWorkspaceBatchResult>({
+      endpoint: session.endpoint,
+      token: session.token,
+      route: ARTIFACTS_CLI_SESSIONS_IMPORT,
+      body: { threadId: session.threadId, items },
+      fetchImpl: input.fetchImpl,
+    });
+    if (asJson) return `${JSON.stringify(importResult, null, 2)}\n`;
+    return `Imported: ${importResult.imported.length}, Skipped: ${importResult.skipped.length}, Failed: ${importResult.failed.length}\n`;
   }
 
   throw invalid(`Unknown artifact command '${command}'. Run \`codexhost artifact --help\`.`);

@@ -29,6 +29,7 @@ import type { HostInventory } from "./host-inventory.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import {
   GROUP_CLI_CREATE,
+  GROUP_CLI_CHECK,
   GROUP_CLI_DELETE,
   GROUP_CLI_LIST,
   GROUP_CLI_MEMBER_ADD,
@@ -320,6 +321,7 @@ export async function routeDelegationRequest(
         signal,
       });
     case GROUP_CLI_LIST:
+    case GROUP_CLI_CHECK:
     case GROUP_CLI_CREATE:
     case GROUP_CLI_DELETE:
     case GROUP_CLI_READ:

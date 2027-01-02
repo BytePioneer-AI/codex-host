@@ -2,6 +2,8 @@
 
 Multi-Harness Group Chat lets users bring multiple independent native Threads—created from Custom Agent Roles, plain Harnesses, or attached from existing Threads—into a single collaborative room (peer-to-peer by default, with an optional Leader Mode) while keeping every member's underlying native Thread intact and first-class.
 
+`codexhost group check <roomId>` 在派工前按席位检查本机引擎登记、线程元数据、工作目录、忙碌或阻塞、连续失败及可读取的配置。`configured` 不代表模型已推理或已授权执行任务。原生 Codex 不主动恢复会话，远端仅报告已知离线或未验证。检查不发送消息，不更改权限。
+
 ## Core Model
 
 群聊 CLI 优先使用 Host 已验证的线程绑定。共享 Runtime 以所有已注册连接（含代理连接）上正在执行的原生线程去重，排队中的线程不参与判定。缺少绑定时，仅有唯一活跃线程且标识匹配才能采用该身份。返回 `FORBIDDEN` 时，`details.reason` 用 `ambiguous_thread` 和 `unbound_thread` 区分多线程歧义与未确认身份。此检查不授予群成员资格。

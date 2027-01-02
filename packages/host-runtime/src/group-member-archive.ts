@@ -256,6 +256,8 @@ export function createDelegationGroupHandlers(
 ): NonNullable<DelegationControlApi["groups"]> {
   return {
     listForThread: (threadId, callerThreadId) => groups.listForThread(threadId, callerThreadId),
+    checkFromCli: (roomId, caller) =>
+      waitForPlugins().then(() => groups.checkFromCli(roomId, caller)),
     createFromCli: (input, callerThreadId) =>
       waitForPlugins().then(() => groups.createFromCli(input, callerThreadId)),
     addMemberFromCli: (input) => waitForPlugins().then(() => groups.addMemberFromCli(input)),

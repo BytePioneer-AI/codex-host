@@ -65,6 +65,7 @@ import type { GroupRoomHost } from "./group-room-host.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
+export const GROUP_CLI_CHECK = "/v1/group/check";
 export const GROUP_CLI_CREATE = "/v1/group/create";
 export const GROUP_CLI_DELETE = "/v1/group/delete";
 export const GROUP_CLI_READ = "/v1/group/read";
@@ -90,9 +91,10 @@ export type GroupCliApi = Pick<
   | "rebindMemberFromCli"
   | "resetMemberFromCli"
   | "resetMembers"
-> & {
-  activeNativeThreadIds(): readonly string[];
-};
+> &
+  Partial<Pick<GroupRoomHost, "checkFromCli">> & {
+    activeNativeThreadIds(): readonly string[];
+  };
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 
@@ -224,6 +226,17 @@ export function routeGroupCliRequest(
 ) {
   if (!api)
     throw new DelegationControlError("UNSUPPORTED", "Group Rooms are unavailable on this Host");
+  if (route === GROUP_CLI_CHECK) {
+    const { callerThreadId, ...params } = body;
+    const agent = auth?.kind === "agent" ? auth : undefined;
+    const room = groupRoomIdSchema.safeParse(params.roomId);
+    if (!room.success) throw invalid("Provide one Group Room UUID");
+    const caller = agent ? resolveAgentThreadId(api, agent, callerThreadId, "read") : undefined;
+
+    if (!api.checkFromCli)
+      throw new DelegationControlError("UNSUPPORTED", "当前 Host 不支持群预检");
+    return api.checkFromCli(room.data, caller);
+  }
   if (route === GROUP_CLI_LIST) {
     const { callerThreadId, ...list } = body;
     const parsed = groupCliListParamsSchema.safeParse(list);
@@ -614,6 +627,26 @@ function formatResetMembers(result: GroupsResetMembersResult): string {
   return lines.join("\n");
 }
 
+function formatGroupCheck(result: unknown): string {
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("roomId" in result) ||
+    typeof result.roomId !== "string" ||
+    !("members" in result) ||
+    !Array.isArray(result.members)
+  )
+    throw invalid("无法读取群预检结果，请检查 Host 版本");
+  const lines = [`roomId: ${result.roomId}`];
+  for (const member of result.members) {
+    if (!member || typeof member.handle !== "string") throw invalid("无法读取群预检成员信息");
+    const { handle, ...fields } = member;
+    const values = Object.entries(fields).map(([key, value]) => `${key}=${value}`);
+    lines.push(`@${handle} ${values.join(" ")}`);
+  }
+  return lines.join("\n");
+}
+
 function formatMemoryRead(result: GroupsReadMemoryResult): string {
   const header = `roomId: ${result.roomId}\nmemoryVersion: ${result.memoryVersion}\nupdatedAt: ${result.updatedAt}\n---`;
   return result.content.trim().length > 0 ? `${header}\n${result.content}` : `${header}\n(empty)`;
@@ -657,6 +690,18 @@ export async function runGroupCli(input: {
 }): Promise<string> {
   const baseCwd = input.cwd ?? process.cwd();
 
+  if (input.command === "check") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    assertAllowedOptions(options, new Set());
+    const format = parseFormat(options);
+    if (positionals.length !== 1 || !groupRoomIdSchema.safeParse(positionals[0]).success)
+      throw invalid("需要有效的群 UUID");
+    const result = await input.request(GROUP_CLI_CHECK, {
+      roomId: positionals[0],
+      ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+    });
+    return renderOutput(format, result, format === "text" ? formatGroupCheck(result) : "");
+  }
   if (input.command === "list") {
     const { positionals, options } = parseDelegationArguments(input.arguments);
     if (positionals.length > 0) throw invalid("group list accepts no positional arguments");

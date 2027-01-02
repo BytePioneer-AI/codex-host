@@ -1486,3 +1486,34 @@ label.registryOption {
   color: var(--dsw-alias-state-error-primary);
   overflow-wrap: anywhere;
 }
+
+:global([data-phone]) .page {
+  padding: 0 calc(16px + env(safe-area-inset-right, 0px))
+    max(32px, env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
+  scroll-padding-top: var(--dsh-phone-page-top);
+}
+
+:global([data-phone]) .pageHead {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding-top: var(--dsh-phone-page-top);
+}
+
+:global([data-phone]) .pageTitle {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: var(--dsw-font-l-20-font-size);
+  line-height: var(--dsw-font-l-20-line-height);
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-heading);
+}
+
+:global([data-phone]) .toolbar {
+  justify-content: flex-start;
+}
+
+:global([data-phone]) .detailTop {
+  padding-top: var(--dsh-phone-page-top);
+}

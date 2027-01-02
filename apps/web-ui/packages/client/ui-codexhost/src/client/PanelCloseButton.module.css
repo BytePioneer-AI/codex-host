@@ -46,6 +46,13 @@
   cursor: not-allowed;
 }
 
+:global([data-phone]) .button {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+}
+
 @media (pointer: coarse), (max-width: 640px) {
   .button {
     width: 44px;

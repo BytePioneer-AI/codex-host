@@ -501,13 +501,11 @@ export function SchedulesPage({
     <div className={css.page} data-schedules-page="">
       <div className={css.inner}>
         <header className={css.header} data-window-drag>
-          <div className={css.titleGroup}>
-            <div className={css.titleRow}>
-              <h1 className={css.title}>{t("page.title")}</h1>
-              <span className={css.countBadge}>{String(state.schedules.length)}</span>
-            </div>
-            <p className={css.subtitle}>{t("page.subtitle")}</p>
+          <div className={css.titleRow}>
+            <h1 className={css.title}>{t("page.title")}</h1>
+            <span className={css.countBadge}>{String(state.schedules.length)}</span>
           </div>
+          <p className={css.subtitle}>{t("page.subtitle")}</p>
           <div className={css.headerActions}>
             <Button
               variant="tinted"
@@ -518,8 +516,12 @@ export function SchedulesPage({
               <UiIcon icon={AddIcon} size={14} />
               <span>{t("page.new")}</span>
             </Button>
-            {onClose && <PanelCloseButton label={t("panel.close")} onClose={onClose} />}
           </div>
+          {onClose && (
+            <div className={css.closeSlot}>
+              <PanelCloseButton label={t("panel.close")} onClose={onClose} />
+            </div>
+          )}
         </header>
 
         {state.status !== "unsupported" && state.schedules.length > 0 && (

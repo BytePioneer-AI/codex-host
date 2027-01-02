@@ -16,21 +16,17 @@
 }
 
 .header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "title actions close"
+    "subtitle actions close";
+  align-items: start;
   padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px));
 }
 
-.titleGroup {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .titleRow {
+  grid-area: title;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -64,17 +60,28 @@
 }
 
 .subtitle {
-  margin: 0;
+  grid-area: subtitle;
+  margin: 4px 0 0;
   font-size: var(--dsw-font-xs-13-font-size);
   line-height: 1.5;
   color: var(--dsw-alias-label-secondary);
 }
 
 .headerActions {
+  grid-area: actions;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex: none;
+  margin-left: 16px;
+  -webkit-app-region: no-drag;
+}
+
+.closeSlot {
+  grid-area: close;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
   -webkit-app-region: no-drag;
 }
 
@@ -635,14 +642,26 @@
 
 @media (max-width: 720px) {
   .header {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title close"
+      "subtitle subtitle"
+      "actions actions";
+    align-items: center;
+    column-gap: 12px;
     padding-top: calc(56px + var(--dsh-frame-top-clearance, 0px));
   }
 
   .headerActions {
-    justify-content: flex-end;
+    justify-content: flex-start;
+    margin-top: 12px;
+    margin-left: 0;
+  }
+
+  .closeSlot {
+    align-self: center;
+    margin-left: 0;
+    margin-right: -6px;
   }
 
   .toolbar {
@@ -698,6 +717,57 @@
   .templateGrid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+:global([data-phone]) .page {
+  padding-inline: calc(16px + env(safe-area-inset-left, 0px))
+    calc(16px + env(safe-area-inset-right, 0px));
+  scroll-padding-top: var(--dsh-phone-page-top);
+}
+
+:global([data-phone]) .header {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title close"
+    "subtitle subtitle"
+    "actions actions";
+  align-items: center;
+  column-gap: 12px;
+  padding-top: var(--dsh-phone-page-top);
+}
+
+:global([data-phone]) .titleRow {
+  min-height: 44px;
+}
+
+:global([data-phone]) .title {
+  font-size: var(--dsw-font-l-20-font-size);
+  line-height: var(--dsw-font-l-20-line-height);
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-heading);
+}
+
+:global([data-phone]) .subtitle {
+  margin-top: 6px;
+}
+
+:global([data-phone]) .headerActions {
+  justify-content: flex-start;
+  margin-top: 12px;
+  margin-left: 0;
+}
+
+:global([data-phone]) .closeSlot {
+  align-self: center;
+  height: 44px;
+  margin-left: 0;
+  margin-right: -8px;
+}
+
+:global([data-phone]) .emptyIllustration {
+  width: min(360px, 100%);
+  margin-top: -24px;
+  margin-bottom: -20px;
 }
 
 @media (pointer: coarse) {

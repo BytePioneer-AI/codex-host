@@ -759,6 +759,14 @@
   }
 }
 
+:global([data-phone]) .sidebarTop {
+  padding-top: var(--dsh-phone-page-top);
+}
+
+:global([data-phone]) .expandSidebarBtn {
+  top: var(--dsh-phone-page-top);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .root,
   .sidebar,

@@ -72,9 +72,8 @@
 .header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px 16px;
+  gap: 12px 8px;
   min-width: 0;
   padding-top: calc(24px + var(--dsh-frame-top-clearance, 0px));
 }
@@ -84,6 +83,14 @@
   align-items: baseline;
   gap: 8px;
   min-width: 0;
+  margin-right: auto;
+  padding-right: 8px;
+}
+
+.closeSlot {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 
 .title {
@@ -737,6 +744,45 @@
   .toolbarRight {
     margin-left: auto;
   }
+}
+
+:global([data-phone]) .scroller {
+  scroll-padding-top: var(--dsh-phone-page-top);
+}
+
+:global([data-phone]) .container {
+  padding: 0 calc(16px + env(safe-area-inset-right, 0px)) 36px
+    calc(16px + env(safe-area-inset-left, 0px));
+}
+
+:global([data-phone]) .header {
+  padding-top: var(--dsh-phone-page-top);
+  padding-left: 0;
+  gap: 10px 12px;
+}
+
+:global([data-phone]) .headerTitle {
+  order: 1;
+  align-items: center;
+  min-height: 44px;
+  padding-right: 0;
+}
+
+:global([data-phone]) .title {
+  font: var(--dsw-font-l-20);
+  font-weight: 600;
+}
+
+:global([data-phone]) .closeSlot {
+  order: 2;
+  height: 44px;
+  margin-right: -8px;
+}
+
+:global([data-phone]) .headerActions {
+  order: 3;
+  width: 100%;
+  flex: 1 1 100%;
 }
 
 @media (max-width: 460px) {

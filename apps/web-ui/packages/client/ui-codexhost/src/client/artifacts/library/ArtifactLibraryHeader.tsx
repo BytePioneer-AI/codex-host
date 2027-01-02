@@ -145,11 +145,13 @@ export const ArtifactLibraryHeader = memo(function ArtifactLibraryHeader({
               <UiIcon icon={TrashBinTrashIcon} size={16} />
             </button>
           </Tooltip>
-
-          {onClose !== undefined && (
-            <PanelCloseButton label={t("action.close")} onClose={onClose} />
-          )}
         </div>
+
+        {onClose !== undefined && (
+          <div className={css.closeSlot}>
+            <PanelCloseButton label={t("action.close")} onClose={onClose} />
+          </div>
+        )}
       </header>
 
       <div className={css.toolbar}>

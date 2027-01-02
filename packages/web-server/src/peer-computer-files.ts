@@ -109,7 +109,14 @@ async function removeTree(path: string, roots: string[], check: () => Promise<vo
 
 async function createDirectory(path: string, roots: string[], check: () => Promise<void>) {
   if (!isAbsolute(path)) throw new PeerComputerError("policyDenied", "Absolute path required");
-  const root = roots.filter((r) => withinRoot(path, r)).sort((a, b) => b.length - a.length)[0];
+  const candidates = roots.filter((r) => withinRoot(path, r)).sort((a, b) => b.length - a.length);
+  let root: string | undefined;
+  for (const candidate of candidates) {
+    if (await entryAt(candidate)) {
+      root = candidate;
+      break;
+    }
+  }
   if (!root) throw new PeerComputerError("policyDenied", "Outside authorized roots");
   let cursor = await safeFilePath(root, [root]);
   for (const part of relative(root, path).split(sep).filter(Boolean)) {

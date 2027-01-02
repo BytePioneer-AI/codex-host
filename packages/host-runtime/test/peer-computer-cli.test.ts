@@ -232,17 +232,19 @@ it("routes stdin to the unique owner and never sends a call for ambiguous target
     }
     const hostId = "remote-peer:desktop";
     const calls: string[] = [];
+    let forwardedTimeout: number | undefined;
     let duplicate = false;
     const run = () =>
       runComputerCli({
         command: "call",
-        arguments: ["click", "--host", hostId, "--args-file", "-"],
+        arguments: ["click", "--host", hostId, "--args-file", "-", "--timeout", "10"],
         environment,
         stdin: Readable.from(['{"x":12}']),
         fetchImpl: async (url, init) => {
           const port = new URL(String(url)).port;
           const body = JSON.parse(String(init?.body));
-          if (body.operation === "hosts")
+          if (body.operation === "hosts") {
+            await new Promise((resolve) => setTimeout(resolve, 25));
             return Response.json({
               ok: true,
               value: {
@@ -261,6 +263,8 @@ it("routes stdin to the unique owner and never sends a call for ambiguous target
                     : [],
               },
             });
+          }
+          forwardedTimeout = body.timeoutMs;
           calls.push(port);
           return Response.json({
             ok: true,
@@ -271,6 +275,8 @@ it("routes stdin to the unique owner and never sends a call for ambiguous target
     const save = vi.spyOn(images, "saveImageContent");
     try {
       expect(JSON.parse(await run())).toMatchObject({ structuredContent: { x: 12 } });
+      expect(forwardedTimeout).toBeGreaterThan(0);
+      expect(forwardedTimeout).toBeLessThanOrEqual(9_980);
       expect(save).toHaveBeenCalledWith(expect.anything(), hostId, undefined, environment);
     } finally {
       save.mockRestore();

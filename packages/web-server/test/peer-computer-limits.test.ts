@@ -122,6 +122,27 @@ test(
     }
   },
 );
+test(
+  "Windows shells preserve quoted paths with spaces",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const dir = await fixture(t);
+    await writeFile(join(dir, "quoted file.txt"), "found");
+    for (const shell of ["cmd", "powershell"] as const) {
+      const result = await runCommand(
+        'type "quoted file.txt"',
+        dir,
+        shell,
+        new AbortController().signal,
+        Date.now() + 10000,
+        check,
+      );
+      assert.equal(result.succeeded, true, String(result.stderr));
+      assert.equal(String(result.stdout).trim(), "found");
+    }
+  },
+);
+
 test("shell failure recovers and UTF-8 output is decoded separately per stream", async () => {
   let ready = false;
   const select = createWindowsShellResolver(async () => ready);
@@ -202,6 +223,13 @@ test("bounded reads, list limit, nested mkdir, expired roots, directory deletion
     );
   await action("mkdir", join(root, "..cache"));
   await action("delete", join(root, "..cache"));
+  const recreated = join(root, "removed", "child");
+  await runFileAction(
+    { operation: "files", hopCount: 1, fileAction: "mkdir", path: recreated },
+    [root, join(root, "removed")],
+    check,
+  );
+  assert((await fs.stat(recreated)).isDirectory());
   const nested = join(root, "a", "b", "c");
   await action("mkdir", nested);
   const file = join(nested, "text");

@@ -798,6 +798,7 @@ if (consoleArguments !== null) {
         ...(delegationArguments[0] === "schedule" && process.env.CODEXHOST_DATA_DIR
           ? { CODEXHOST_DATA_DIR: process.env.CODEXHOST_DATA_DIR }
           : {}),
+        ...(delegationArguments[0] === "computer" ? { CODEXHOST_LAUNCHER_EXECUTABLE: launcher } : {}),
         CODEXHOST_CLI_PATH: fileURLToPath(import.meta.url),
       },
       stdio: "inherit",

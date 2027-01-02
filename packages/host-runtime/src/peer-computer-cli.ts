@@ -272,9 +272,10 @@ export async function requestPeerComputer(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  if (Buffer.byteLength(JSON.stringify(request)) > PEER_COMPUTER_BODY_BYTES)
-    throw invalid("Computer request exceeds 256 KiB");
   const timeoutMs = request.timeoutMs ?? PEER_COMPUTER_TIMEOUT_MS;
+  if (Buffer.byteLength(JSON.stringify({ ...request, timeoutMs })) > PEER_COMPUTER_BODY_BYTES)
+    throw invalid("Computer request exceeds 256 KiB");
+  const startedAt = performance.now();
   const deadline = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const bridges = await readPeerDelegationBridges(environment);
@@ -288,12 +289,19 @@ export async function requestPeerComputer(
       "codexhost web is not running on this computer, so paired computers are unreachable",
     );
   }
+  const remainingMs = Math.floor(timeoutMs - (performance.now() - startedAt));
+  if (remainingMs <= 0 || deadline.aborted) {
+    throw new DelegationControlError("RUNTIME_UNREACHABLE", "Peer computer request timed out", {
+      timedOut: true,
+    });
+  }
   let response: Response;
   try {
+    combined.throwIfAborted();
     response = await fetchImpl(new URL(PEER_COMPUTER_BRIDGE_ROUTE, bridge.endpoint), {
       method: "POST",
       headers: { authorization: `Bearer ${bridge.token}`, "content-type": "application/json" },
-      body: JSON.stringify(request),
+      body: JSON.stringify({ ...request, timeoutMs: remainingMs }),
       redirect: "error",
       signal: combined,
     });

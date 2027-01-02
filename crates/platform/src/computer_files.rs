@@ -375,6 +375,35 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(&root);
+        let inherited = root.join("inherited.txt");
+        fs::write(&inherited, b"before")?;
+        let permissions = dacl(&regular(&inherited)?)?;
+        assert!(!permissions.0);
+        assert!(!permissions.1.is_empty());
+        assert!(
+            permissions
+                .1
+                .iter()
+                .all(|ace| ace[1] & INHERITED_ACE.0 as u8 != 0)
+        );
+        let staged = root.join("private.tmp");
+        fs::write(&staged, b"")?;
+        private_acl(&staged, false, true)?;
+        fs::write(&staged, b"after")?;
+        let saved = root.join("inherited.bak");
+        let result = windows_command(&[
+            "replace".into(),
+            inherited.display().to_string(),
+            staged.display().to_string(),
+            saved.display().to_string(),
+        ]);
+        assert_eq!(dacl(&regular(&inherited)?)?, permissions);
+        result?;
+        assert_eq!(fs::read(&inherited)?, b"after");
+        assert!(!staged.try_exists()?);
+        assert!(!saved.try_exists()?);
+        fs::remove_file(inherited)?;
+
         private_acl(&root, true, true)?;
         private_acl(&root, true, false)?;
         let file = root.join("模拟.txt");

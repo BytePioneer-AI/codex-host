@@ -164,16 +164,15 @@ export async function runCommand(
   await check();
   signal.throwIfAborted();
   if (Date.now() >= deadline) throw new PeerComputerError("timeout", "Command budget exhausted");
-  const child = spawn(
-    shell.file,
-    [...shell.args, shell.prefix ? shell.prefix + command : command],
-    {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      detached: process.platform !== "win32",
-    },
-  );
+  // cmd /s /c strips the outer quotes and expects literal quotes inside the command.
+  const script = shell.name === "cmd" ? '"' + command + '"' : (shell.prefix ?? "") + command;
+  const child = spawn(shell.file, [...shell.args, script], {
+    cwd,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    windowsVerbatimArguments: shell.name === "cmd",
+    detached: process.platform !== "win32",
+  });
 
   let timedOut = false;
   child.stdout?.on("data", collect("stdout"));

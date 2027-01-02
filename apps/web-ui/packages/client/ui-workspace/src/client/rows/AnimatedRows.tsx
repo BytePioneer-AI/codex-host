@@ -8,7 +8,10 @@ import {
   type RefObject,
   type UIEventHandler,
 } from "react";
+import clsx from "clsx";
 import css from "./AnimatedRows.module.css";
+import { installRowLongPress } from "./row-long-press.ts";
+import longPressCss from "./row-long-press.module.css";
 import {
   isPointerInHoverGraceZone,
   resolveHoveredRowAtPoint,
@@ -143,6 +146,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private scrollHoverTimer: ReturnType<typeof setTimeout> | null = null;
   private graceHideTimer: ReturnType<typeof setTimeout> | null = null;
   private compensatedScrollTop: number | null = null;
+  private uninstallLongPress: (() => void) | null = null;
 
   private get list(): RefObject<HTMLDivElement | null> {
     return this.props.scrollRef ?? this.localList;
@@ -150,6 +154,8 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override componentDidMount(): void {
     scheduleSidebarTabStop(this.list.current);
+    if (this.list.current !== null)
+      this.uninstallLongPress = installRowLongPress(this.list.current);
     window.addEventListener("blur", this.clearPointerAndHideGlide);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
   }
@@ -352,6 +358,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   override componentWillUnmount(): void {
+    this.uninstallLongPress?.();
     window.removeEventListener("blur", this.clearPointerAndHideGlide);
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     this.clearPointerAndHideGlide();
@@ -911,7 +918,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       <>
         <div
           ref={this.list}
-          className={this.props.className}
+          className={clsx(this.props.className, longPressCss.rows)}
           role="tree"
           aria-label={this.props.label}
           onScroll={this.handleScroll}

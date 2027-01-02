@@ -72,7 +72,9 @@ import {
 import { isSectionRowMoving } from "./section-dnd.ts";
 import { rowDropZone } from "./thread-nest-drop.ts";
 import { useThreadNestDrag, useThreadNestDropUnder } from "./ThreadNestDragContext.tsx";
-import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+import { rowMenuAnchor } from "./row-long-press.ts";
+import longPressCss from "./row-long-press.module.css";
+import { type TouchDropSlot, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 import { parseOpenRootMenuIndex, resolveOpenLocalFolderLabelKey } from "./workspace-open-folder.ts";
 
 /**
@@ -235,7 +237,7 @@ interface WorkspaceRowDragProps {
   end: () => void;
   touch?: {
     start: () => void;
-    move: (clientX: number, clientY: number) => void;
+    move: (clientX: number, clientY: number) => TouchDropSlot | null;
     finish: (clientX: number, clientY: number) => void;
     cancel: () => void;
   };
@@ -447,10 +449,13 @@ export function ProjectRowItem({
       : []),
   ];
   const touchDrag = useTouchWorkspaceDrag({
-    enabled: drag?.touch !== undefined && !menuOpen,
+    enabled: drag?.touch !== undefined,
     callbacks: {
-      start: () => drag?.touch?.start(),
-      move: (clientX, clientY) => drag?.touch?.move(clientX, clientY),
+      start: () => {
+        setMenuOpen(false);
+        drag?.touch?.start();
+      },
+      move: (clientX, clientY) => drag?.touch?.move(clientX, clientY) ?? null,
       finish: (clientX, clientY) => drag?.touch?.finish(clientX, clientY),
       cancel: () => drag?.touch?.cancel(),
     },
@@ -472,7 +477,7 @@ export function ProjectRowItem({
         }
         if (!workspaceMenuItems.length || (e.target as HTMLElement).closest("button")) return;
         e.preventDefault();
-        setContextPoint(new DOMRect(e.clientX, e.clientY, 0, 0));
+        setContextPoint(rowMenuAnchor(e));
         setMenuOpen(true);
       }}
       onKeyDown={(e) => {
@@ -588,6 +593,7 @@ export function ProjectRowItem({
             }}
             portal
             autoFocus
+            listClassName={longPressCss.menu}
             getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
             anchor={
               <button
@@ -984,6 +990,10 @@ export const SessionNodeItem = memo(
     const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
     // The menu's open state, bound into the row entries' `useMenuOpenState` hook.
     const menuOpenState = useMemo((): MenuOpenState => [menuOpen, setMenuOpen], [menuOpen]);
+    const touchLifted = drag?.touchDragging === true;
+    useEffect(() => {
+      if (touchLifted) setMenuOpen(false);
+    }, [touchLifted]);
     const rowRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
       if (onReveal === undefined) return;
@@ -1025,7 +1035,7 @@ export const SessionNodeItem = memo(
         onContextMenu={(e) => {
           if (row.blank || disabled || (e.target as HTMLElement).closest("button")) return;
           e.preventDefault();
-          setContextPoint(new DOMRect(e.clientX, e.clientY, 0, 0));
+          setContextPoint(rowMenuAnchor(e));
           setMenuOpen(true);
         }}
         onKeyDown={(e) => {
@@ -1347,11 +1357,13 @@ export const SessionNodeItem = memo(
                     open={menuOpen}
                     onClose={() => {
                       setMenuOpen(false);
-                      setContextPoint(null);
                     }}
                     portal
                     autoFocus
-                    phoneSidebarTitle={title}
+                    listClassName={longPressCss.menu}
+                    // A long press floats the menu over the row, which also lets the
+                    // same finger go on to drag; the trigger keeps the full page.
+                    phoneSidebarTitle={contextPoint === null ? title : undefined}
                     phoneSidebarFooterBackLabel={t("session.backToList")}
                     phoneSidebarDetails={
                       <div className={css.phoneDetails}>

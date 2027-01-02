@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
-  exceededTouchWorkspaceMoveTolerance,
+  exceededRowPressTolerance,
+  ROW_LONG_PRESS_MOVE_TOLERANCE_PX,
+} from "../src/client/rows/row-long-press.ts";
+import {
+  crossedTouchDropSlot,
   shouldSuppressTouchDragClick,
   startsNewTouchGesture,
-  TOUCH_WORKSPACE_MOVE_TOLERANCE_PX,
   touchWorkspaceDropHalf,
 } from "../src/client/rows/use-touch-workspace-drag.ts";
 
@@ -50,19 +53,19 @@ it("drops a stale click guard only on a fresh primary press", () => {
 
 it("keeps presses within the touch tolerance pending and yields larger movement to scrolling", () => {
   assert.equal(
-    exceededTouchWorkspaceMoveTolerance({
+    exceededRowPressTolerance({
       startX: 10,
       startY: 10,
-      clientX: 10 + TOUCH_WORKSPACE_MOVE_TOLERANCE_PX,
+      clientX: 10 + ROW_LONG_PRESS_MOVE_TOLERANCE_PX,
       clientY: 10,
     }),
     false,
   );
   assert.equal(
-    exceededTouchWorkspaceMoveTolerance({
+    exceededRowPressTolerance({
       startX: 10,
       startY: 10,
-      clientX: 16,
+      clientX: 18,
       clientY: 18,
     }),
     true,
@@ -73,4 +76,15 @@ it("maps the Workspace row midpoint to before and after insertion halves", () =>
   const rect = { top: 100, height: 44 };
   assert.equal(touchWorkspaceDropHalf(rect, 121.9), "before");
   assert.equal(touchWorkspaceDropHalf(rect, 122), "after");
+});
+
+it("ticks a touch drag once per drop position", () => {
+  const before = { id: "a", half: "before" } as const;
+  const after = { id: "a", half: "after" } as const;
+  assert.equal(crossedTouchDropSlot(null, before), true);
+  assert.equal(crossedTouchDropSlot(before, before), false);
+  assert.equal(crossedTouchDropSlot(before, after), true);
+  // Below "a" and above "b" are the same gap between two rows.
+  assert.equal(crossedTouchDropSlot(after, { id: "b", half: "before" }), false);
+  assert.equal(crossedTouchDropSlot(after, { id: "b", half: "after" }), true);
 });

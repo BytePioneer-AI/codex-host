@@ -340,6 +340,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
             align="end"
             dense
             portal
+            listClassName={css.menuList}
             anchor={
               <button
                 type="button"

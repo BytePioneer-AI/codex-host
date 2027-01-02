@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { TouchDropSlot } from "./use-touch-workspace-drag.ts";
 import {
   activeSidebarSectionDrag,
   mergeSidebarSectionOrder,
@@ -25,7 +26,7 @@ export interface SidebarSectionOrderController {
   readonly drop: (key: string, half: "before" | "after") => void;
   readonly cancelDrag: (key: string) => void;
   readonly beginTouchDrag: (key: string) => void;
-  readonly moveTouchDrag: (key: string, clientX: number, clientY: number) => void;
+  readonly moveTouchDrag: (key: string, clientX: number, clientY: number) => TouchDropSlot | null;
   readonly finishTouchDrag: (key: string, clientX: number, clientY: number) => void;
 }
 
@@ -153,16 +154,17 @@ export function useSidebarSectionOrder({
   );
 
   const moveTouchDrag = useCallback(
-    (key: string, clientX: number, clientY: number): void => {
+    (key: string, clientX: number, clientY: number): TouchDropSlot | null => {
       const current = stateRef.current;
-      if (current === null || current.source !== key) return;
+      if (current === null || current.source !== key) return null;
       const target = resolveTouchTarget(key, clientX, clientY);
       if (target === null) {
         if (current.over !== null) update({ source: key, over: null });
-        return;
+        return null;
       }
-      if (current.over?.key === target.key && current.over.half === target.half) return;
-      update({ source: key, over: target });
+      if (current.over?.key !== target.key || current.over.half !== target.half)
+        update({ source: key, over: target });
+      return { id: target.key, half: target.half };
     },
     [update],
   );

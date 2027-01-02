@@ -601,6 +601,10 @@
     min-height: 44px;
   }
 
+  .menuList.menuList [role="menuitem"] {
+    min-height: 44px;
+  }
+
   .trailing {
     height: auto;
     min-height: 44px;

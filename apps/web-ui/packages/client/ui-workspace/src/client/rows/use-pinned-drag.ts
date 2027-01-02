@@ -108,11 +108,17 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
   // One gesture recognizer for the entire block, including long lists.
   const touch = useTouchWorkspaceDrag({
     enabled: !!reorder && !pending,
+    // A lone pin has nowhere to go; its long press only opens the menu.
+    canStart: () => press.current !== null && (groups.get(press.current)?.length ?? 0) > 1,
     callbacks: {
       start: () => {
         if (press.current) start(press.current);
       },
-      move: (x, y) => hover(touchTarget(x, y)),
+      move: (x, y) => {
+        const target = touchTarget(x, y);
+        hover(target);
+        return target && { id: target.targetSessionId, half: target.position };
+      },
       finish: (x, y) => drop(touchTarget(x, y)),
       cancel: end,
     },

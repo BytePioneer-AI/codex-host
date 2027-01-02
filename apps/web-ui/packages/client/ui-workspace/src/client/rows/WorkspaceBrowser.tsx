@@ -144,7 +144,11 @@ import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
 import { ThreadNestDragContext } from "./ThreadNestDragContext.tsx";
 import { useThreadNestDragController } from "./use-thread-nest-drag.ts";
 import { useStableRowDragRegistry } from "./use-stable-row-drag.ts";
-import { touchWorkspaceDropTarget } from "./use-touch-workspace-drag.ts";
+import {
+  sameTouchDropSlot,
+  type TouchDropSlot,
+  touchWorkspaceDropTarget,
+} from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
@@ -937,12 +941,11 @@ function SessionTree({
     workspaceId: WorkspaceId,
     clientX: number,
     clientY: number,
-  ): void => {
-    if (workspaceDropCommitted.current) return;
-    setWorkspaceDrag({
-      workspaceId,
-      over: resolveTouchWorkspaceTarget(workspaceId, clientX, clientY),
-    });
+  ): TouchDropSlot | null => {
+    if (workspaceDropCommitted.current) return null;
+    const over = resolveTouchWorkspaceTarget(workspaceId, clientX, clientY);
+    setWorkspaceDrag((old) => (sameTouchDropSlot(old?.over, over) ? old : { workspaceId, over }));
+    return over;
   };
   const finishTouchWorkspaceDrag = (
     workspaceId: WorkspaceId,
@@ -1263,9 +1266,8 @@ function SessionTree({
                     start: () => {
                       beginWorkspaceDrag(workspaceId);
                     },
-                    move: (clientX: number, clientY: number) => {
-                      moveTouchWorkspaceDrag(workspaceId, clientX, clientY);
-                    },
+                    move: (clientX: number, clientY: number) =>
+                      moveTouchWorkspaceDrag(workspaceId, clientX, clientY),
                     finish: (clientX: number, clientY: number) => {
                       finishTouchWorkspaceDrag(workspaceId, clientX, clientY);
                     },

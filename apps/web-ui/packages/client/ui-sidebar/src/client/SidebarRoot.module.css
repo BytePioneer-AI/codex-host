@@ -354,27 +354,6 @@
     transform: scale(var(--dsw-press-scale-sm));
     transition-duration: 0ms;
   }
-
-  .panelToggleBtn {
-    position: relative;
-    box-sizing: border-box;
-    width: 44px;
-    height: 44px;
-    border: 9px solid transparent;
-    border-radius: var(--dsw-radius-lg);
-    background-clip: padding-box;
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .panelToggleBtn:active {
-    background: var(--dsw-alias-interactive-bg-active);
-    color: var(--dsw-alias-label-primary);
-    transform: scale(var(--dsw-press-scale-sm));
-    transition-duration: 0ms;
-  }
 }
 
 .collapsed .logoRow {
@@ -565,6 +544,29 @@
 
 .panelToggleBtn:active {
   transform: scale(0.92);
+}
+
+@media (pointer: coarse) {
+  .panelToggleBtn {
+    position: relative;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 9px solid transparent;
+    border-radius: var(--dsw-radius-lg);
+    background-clip: padding-box;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .panelToggleBtn:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
 }
 
 .panelToggleChevron {

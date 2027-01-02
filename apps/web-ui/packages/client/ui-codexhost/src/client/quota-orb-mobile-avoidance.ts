@@ -10,7 +10,7 @@ export interface MobileOrbAvoidanceState {
   readonly yieldReason: MobileOrbYieldReason | null;
 }
 
-const GROUP_CHAT_PANEL_ID = "codexhost.group-chat";
+const GROUP_CHAT_PANEL_ID = "codexhost-group-chat";
 const INWARD_REVEAL_MIN_PX = 14;
 const INWARD_REVEAL_MAX_PX = 72;
 const INWARD_REVEAL_AXIS_RATIO = 1.25;

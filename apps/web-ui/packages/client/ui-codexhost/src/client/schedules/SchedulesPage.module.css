@@ -717,16 +717,15 @@
 
 @media (pointer: coarse) {
   .searchClear {
-    position: relative;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 12px solid transparent;
+    border-radius: calc(var(--dsw-radius-xs) + 12px);
+    background-clip: padding-box;
     transition:
       background-color var(--dsw-duration-fast) var(--dsw-ease-out),
       transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .searchClear::after {
-    content: "";
-    position: absolute;
-    inset: -12px;
   }
 
   .searchClear:active {

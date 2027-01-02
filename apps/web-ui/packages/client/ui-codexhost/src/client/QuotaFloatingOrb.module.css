@@ -1128,7 +1128,7 @@
 /* Mobile touch default: recess any edge-docked orb into a slim translucent tab flush
    against the screen edge so message edit buttons and page controls stay unobstructed.
    Tapping or pulling inward expands the full capsule cleanly. */
-.dock[data-mobile-recessed="true"] {
+.dock[data-mobile-recessed="true"][data-edge] {
   padding: 0;
 }
 
@@ -1149,7 +1149,6 @@
 .dock[data-mobile-recessed="true"] .dockSurface:focus-within {
   background: var(--orb-glass-bg);
   box-shadow: var(--orb-glass-shadow);
-  transform: translate(0, 0);
 }
 
 .dock[data-mobile-recessed="true"] .dockSurface:focus-within :is(.orbList, .overflowRow) {
@@ -1180,6 +1179,10 @@
   transform: translateY(calc(100% - 6px));
 }
 
+.dock[data-mobile-recessed="true"][data-edge] .dockSurface:focus-within {
+  transform: translate(0, 0);
+}
+
 .dock[data-mobile-recessed="true"] :is(.orbList, .overflowRow) {
   opacity: 0;
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
@@ -1195,25 +1198,25 @@
 .dock[data-mobile-recessed="true"][data-edge="right"] .dockSurface::after {
   content: "";
   position: absolute;
-  inset: -8px 0 -8px -12px;
+  inset: -8px 0 -8px -38px;
 }
 
 .dock[data-mobile-recessed="true"][data-edge="left"] .dockSurface::after {
   content: "";
   position: absolute;
-  inset: -8px -12px -8px 0;
+  inset: -8px -38px -8px 0;
 }
 
 .dock[data-mobile-recessed="true"][data-edge="top"] .dockSurface::after {
   content: "";
   position: absolute;
-  inset: 0 -8px -12px -8px;
+  inset: 0 -8px -38px -8px;
 }
 
 .dock[data-mobile-recessed="true"][data-edge="bottom"] .dockSurface::after {
   content: "";
   position: absolute;
-  inset: -12px -8px 0 -8px;
+  inset: -38px -8px 0 -8px;
 }
 
 @media (pointer: coarse) {
@@ -1237,7 +1240,9 @@
   .linkAction,
   .muteAction,
   .accountBlock,
-  .accountDragHandle {
+  .accountDragHandle,
+  .dock[data-mobile-recessed="true"] .dockSurface,
+  .dock[data-mobile-recessed="true"] :is(.orbList, .overflowRow) {
     transition: none;
     animation: none;
   }

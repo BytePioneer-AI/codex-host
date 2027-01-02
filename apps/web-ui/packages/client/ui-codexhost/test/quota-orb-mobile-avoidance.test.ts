@@ -8,7 +8,8 @@ import {
 describe("quota-orb-mobile-avoidance", () => {
   it("treats regular chat and group chat as chat pages and other panels as non-chat", () => {
     expect(isChatPanelId(null)).toBe(true);
-    expect(isChatPanelId("codexhost.group-chat")).toBe(true);
+    expect(isChatPanelId("codexhost-group-chat")).toBe(true);
+    expect(isChatPanelId("codexhost.group-chat")).toBe(false);
     expect(isChatPanelId("codexhost.artifacts")).toBe(false);
     expect(isChatPanelId("codexhost.roles")).toBe(false);
     expect(isChatPanelId("codexhost.schedules")).toBe(false);

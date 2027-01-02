@@ -691,6 +691,12 @@
 
   .filterClear {
     position: relative;
+    box-sizing: border-box;
+    flex: none;
+    width: 44px;
+    height: 18px;
+    border-inline: 13px solid transparent;
+    background-clip: padding-box;
   }
 
   .filterClear::after {

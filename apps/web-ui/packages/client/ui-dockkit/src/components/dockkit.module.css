@@ -295,7 +295,7 @@
 }
 
 /* The chips. Shrinks to nothing before any control after it moves; chips keep
-   their border-box floor (68px desktop / 72px coarse pointer), so what no
+   their border-box floor (68px desktop / 96px coarse pointer), so what no
    longer fits scrolls here by wheel or touch, with no scrollbar drawn.
    `data-dockkit-strip-scroll` names the hidden sides (`start`, `end`, or
    both); each hidden side fades the chips out over 12px and clears when flush. */
@@ -449,131 +449,6 @@
   cursor: pointer;
   touch-action: pan-x pinch-zoom;
   user-select: none;
-}
-
-@media (pointer: coarse) {
-  /* Keep visual 28px chips and controls while providing unclipped >=44px touch targets. */
-  .tabStrip {
-    height: 44px;
-    padding-top: 0;
-    gap: 0;
-  }
-
-  .stripTabs {
-    height: 44px;
-  }
-
-  .stripChrome {
-    height: 44px;
-    gap: 0;
-    margin-left: 0;
-  }
-
-  .tab {
-    min-width: 96px;
-    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
-  }
-
-  .tab::after {
-    content: "";
-    position: absolute;
-    inset: -8px 0;
-  }
-
-  .tab:not(.tabQuiet):active {
-    background: var(--dsw-alias-interactive-bg-active);
-    transition-duration: 0ms;
-  }
-
-  .tabClosable.tabActive .tabTitleSlot,
-  .tabClosable:not(.floatTitle):focus-within .tabTitleSlot {
-    padding-inline-end: 24px;
-  }
-
-  .tabClose {
-    z-index: 1;
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .tabClose::after {
-    content: "";
-    position: absolute;
-    inset: -13px -4px -13px -22px;
-  }
-
-  .tabClose:active {
-    background: var(--dsw-alias-interactive-bg-active);
-    color: var(--dsw-alias-label-primary);
-    transform: scale(var(--dsw-press-scale-sm));
-    transition-duration: 0ms;
-  }
-
-  .addTab,
-  .overflowButton,
-  .iconButton {
-    position: relative;
-    box-sizing: border-box;
-    width: 44px;
-    height: 44px;
-    border: 8px solid transparent;
-    border-radius: var(--dsw-radius-lg);
-    background-clip: padding-box;
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .addTab:active,
-  .overflowButton:active,
-  .iconButton:active:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-active);
-    color: var(--dsw-alias-label-primary);
-    transform: scale(var(--dsw-press-scale-sm));
-    transition-duration: 0ms;
-  }
-
-  .overflowItem {
-    min-height: 44px;
-    padding: 8px 10px;
-    font-size: var(--dsw-font-base-16-font-size);
-    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
-  }
-
-  .overflowItem:active {
-    background: var(--dsw-alias-interactive-bg-active);
-    transition-duration: 0ms;
-  }
-
-  .overflowItemClose {
-    width: 44px;
-    height: 44px;
-    margin-inline-end: 0;
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .overflowItemClose:active {
-    background: var(--dsw-alias-interactive-bg-active);
-    transform: scale(var(--dsw-press-scale-sm));
-    transition-duration: 0ms;
-  }
-
-  .menuItem {
-    min-height: 44px;
-    padding: 10px 12px;
-    font-size: var(--dsw-font-base-16-font-size);
-    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
-  }
-
-  .menuItem:active:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-active);
-    transition-duration: 0ms;
-  }
 }
 
 .tabTitleSlot {
@@ -900,6 +775,133 @@
 .menuItem:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+@media (pointer: coarse) {
+  /* Keep visual 28px chips and controls while providing unclipped >=44px touch targets. */
+  .tabStrip {
+    height: 44px;
+    padding-top: 0;
+    gap: 0;
+  }
+
+  .stripTabs {
+    height: 44px;
+  }
+
+  .stripChrome {
+    height: 44px;
+    gap: 0;
+    margin-left: 0;
+  }
+
+  .tab {
+    min-width: 96px;
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .tab::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+
+  .tab:not(.tabQuiet):active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+
+  /* Close hit reaches ~43px in from the chip edge; 40px plus the chip's 6px
+     end padding keeps the title off that target. */
+  .tabClosable.tabActive .tabTitleSlot,
+  .tabClosable:not(.floatTitle):focus-within .tabTitleSlot {
+    padding-inline-end: 40px;
+  }
+
+  .tabClose {
+    z-index: 1;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .tabClose::after {
+    content: "";
+    position: absolute;
+    inset: -13px -4px -13px -22px;
+  }
+
+  .tabClose:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .addTab,
+  .overflowButton,
+  .iconButton {
+    position: relative;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 8px solid transparent;
+    border-radius: var(--dsw-radius-lg);
+    background-clip: padding-box;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .addTab:active,
+  .overflowButton:active,
+  .iconButton:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .overflowItem {
+    min-height: 44px;
+    padding: 8px 10px;
+    font-size: var(--dsw-font-base-16-font-size);
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .overflowItem:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+
+  .overflowItemClose {
+    width: 44px;
+    height: 44px;
+    margin-inline-end: 0;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .overflowItemClose:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .menuItem {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: var(--dsw-font-base-16-font-size);
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .menuItem:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
 }
 
 /* No padding of its own: a tab's body reaches the pane's edges and the strip's

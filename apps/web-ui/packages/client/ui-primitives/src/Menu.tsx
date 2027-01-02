@@ -585,7 +585,7 @@ export function Menu({
       }
 
       if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
-      if (lh > 0) y = Math.min(Math.max(y, topMargin), vh - lh - bottomMargin);
+      if (lh > 0) y = Math.max(topMargin, Math.min(y, vh - lh - bottomMargin));
       if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
 
       setFixedPlacement((current) =>

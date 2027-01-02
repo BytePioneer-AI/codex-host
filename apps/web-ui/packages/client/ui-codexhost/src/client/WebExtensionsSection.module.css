@@ -1408,6 +1408,7 @@
   .searchInput {
     min-height: 44px;
     height: 44px;
+    padding-right: 46px;
     font-size: var(--dsw-font-base-16-font-size);
   }
 
@@ -1495,15 +1496,16 @@
   }
 
   .searchClear {
+    box-sizing: border-box;
+    right: 0;
+    width: 44px;
+    height: 44px;
+    border: 13px solid transparent;
+    border-radius: calc(var(--dsw-radius-xs) + 13px);
+    background-clip: padding-box;
     transition:
       background-color var(--dsw-duration-fast) var(--dsw-ease-out),
       transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .searchClear::after {
-    content: "";
-    position: absolute;
-    inset: -13px -10px;
   }
 
   .searchClear:active {

@@ -178,7 +178,7 @@ function applyScrollFades(element: HTMLElement): void {
 /** Width of the chip box's fade at a hidden side; mirrors the stylesheet's 12px. */
 const STRIP_FADE = 12;
 const TAB_MIN_WIDTH = 68;
-const TAB_MIN_WIDTH_COARSE = 72;
+const TAB_MIN_WIDTH_COARSE = 96;
 const TAB_MAX_WIDTH = 160;
 const TAB_MARGIN_X = 2;
 

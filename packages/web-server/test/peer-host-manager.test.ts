@@ -2179,10 +2179,12 @@ async function pairingNode(
     }
     res.writeHead(404).end();
   });
-  t.after(() => {
+  t.after(async () => {
     manager.close();
-    server.closeAllConnections();
+    const closed = once(server, "close");
     server.close();
+    server.closeAllConnections();
+    await closed;
     tokens.close();
     rmSync(root, { recursive: true, force: true });
   });
@@ -2458,10 +2460,12 @@ it("binds prepared keys to the exact SSH target, consumes them once, and cleans 
   });
   const dir = receiver.store.dataDir.path("ssh-keys");
   const input = { ssh: { host: "gpu.example.test", user: "operator" }, expectedNodeId: "node-ssh" };
+  // Avoid leaving Undici keep-alive timers across the next test's switch to mock timers.
+  const headers = { connection: "close" };
   const prepare = (body: unknown) =>
     fetch(`${receiver.connection.origin}/api/peer/v1/peers/ssh-prepare`, {
       method: "POST",
-      headers: { authorization: `Bearer ${receiver.connection.token}` },
+      headers: { ...headers, authorization: `Bearer ${receiver.connection.token}` },
       body: JSON.stringify(body),
     });
   // Drain the body: an abandoned response keeps an undici socket read pending, and its
@@ -2485,13 +2489,15 @@ it("binds prepared keys to the exact SSH target, consumes them once, and cleans 
     /bound/u,
   );
   assert.equal(
-    await settled(receiver.introduce({ ...introduction, ssh: { ...input.ssh, port: 2223 } })),
+    await settled(
+      receiver.introduce({ ...introduction, ssh: { ...input.ssh, port: 2223 } }, headers),
+    ),
     400,
   );
-  const failed = await receiver.introduce(introduction);
+  const failed = await receiver.introduce(introduction, headers);
   assert.equal(failed.status, 422);
   assert.match(await failed.text(), /reachability.*Relay/u);
-  assert.equal(await settled(receiver.introduce(introduction)), 400);
+  assert.equal(await settled(receiver.introduce(introduction, headers)), 400);
   assert.deepEqual(readdirSync(dir), []);
   assert.deepEqual(receiver.store.load(), []);
   assert.equal(await settled(prepare(input)), 200);

@@ -1409,7 +1409,7 @@ function ScheduleEditorDrawerContent({
           dataSheet="schedule-editor"
           header={
             <div className={css.sheetHeader}>
-              <h2 className={css.title}>
+              <h2 className={css.title} tabIndex={-1} data-modal-autofocus="">
                 {isEdit ? t("editor.editTitle") : t("editor.createTitle")}
               </h2>
             </div>

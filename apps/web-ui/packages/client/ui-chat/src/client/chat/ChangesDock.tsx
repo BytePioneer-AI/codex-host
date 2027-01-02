@@ -1,5 +1,5 @@
 /** Light "N files changed +X -Y" strip above the composer while a Turn runs. */
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { ChangeStat } from "./ChangeStat.tsx";
 import { baseName, sumChanges, useTurnFileChanges } from "./turn-file-changes.ts";
@@ -16,6 +16,7 @@ export const ChangesDock = memo(function ChangesDock({
   useProjection,
   t,
 }: PropsRuntime<"conversation.input.dock"> & PropsLocale<"chat">) {
+  const [open, setOpen] = useState(false);
   const running = useSession((s) => s.running);
   const nodeStore = useChat((s) => s.nodes);
   const turn = useChat((s) => s.navigation.items().at(-1)?.turn);
@@ -24,7 +25,18 @@ export const ChangesDock = memo(function ChangesDock({
   const { added, removed } = sumChanges(files);
   return (
     <div className={css.root}>
-      <div className={css.anchor} tabIndex={0}>
+      {/* Tap toggle: touch has no :hover, and Chromium skips :focus-visible on tap. */}
+      <div
+        className={css.anchor}
+        tabIndex={0}
+        data-open={open || undefined}
+        onClick={() => {
+          setOpen((value) => !value);
+        }}
+        onBlur={() => {
+          setOpen(false);
+        }}
+      >
         <ul className={css.list}>
           {files.map((file) => (
             <li key={file.path} className={css.file}>

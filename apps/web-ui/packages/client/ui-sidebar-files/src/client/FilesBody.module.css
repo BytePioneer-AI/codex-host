@@ -434,9 +434,22 @@
     height: 46px;
   }
 
+  .tool,
   .headerActions .tool {
     width: 44px;
     height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .tool:active,
+  .headerActions .tool:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
   }
 
   .filterTabs [role="tab"] {
@@ -448,18 +461,33 @@
   }
 
   .searchInput {
-    font-size: 16px;
+    font-size: var(--dsw-font-base-16-font-size);
   }
 
   .searchClear {
     width: 44px;
     height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .searchClear:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
   }
 
   .row,
   .flatRow,
   .matchRow {
     min-height: 44px;
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .row:active:not(.other) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
   }
 }
 

@@ -1486,3 +1486,43 @@ label.registryOption {
   color: var(--dsw-alias-state-error-primary);
   overflow-wrap: anywhere;
 }
+
+@media (pointer: coarse) {
+  .infoButton {
+    position: relative;
+  }
+
+  .infoButton::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+
+  .detailsToggle,
+  .crumb,
+  .footAction,
+  .rowOpen {
+    min-height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .detailsToggle:active,
+  .crumb:active,
+  .rowOpen:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    border-radius: var(--dsw-radius-sm);
+    transition-duration: 0ms;
+  }
+
+  .cardLink {
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .cardLink:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+}

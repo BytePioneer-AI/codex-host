@@ -133,6 +133,35 @@
   justify-content: center;
 }
 
+@media (pointer: coarse) {
+  /* Keep compact visual heights while expanding vertical touch hit targets to >=44px. */
+  .button {
+    position: relative;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+      opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .button:active:not(:disabled) {
+    transition-duration: 0ms;
+  }
+
+  .md::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
+  }
+
+  .sm::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .button {
     transition: none;

@@ -58,6 +58,24 @@
   font-variant-numeric: tabular-nums;
 }
 
+@media (pointer: coarse) {
+  .root {
+    min-height: 44px;
+    height: auto;
+    padding: 10px 0;
+    border-radius: var(--dsw-radius-sm);
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .root:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transition-duration: 0ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .root,
   .chevron {

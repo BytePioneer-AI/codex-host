@@ -65,6 +65,7 @@
   text-overflow: ellipsis;
 }
 .trigger {
+  position: relative;
   flex: none;
   height: 20px;
   width: 20px;
@@ -84,4 +85,12 @@
 .shortcut {
   position: relative;
   pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .trigger::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
 }

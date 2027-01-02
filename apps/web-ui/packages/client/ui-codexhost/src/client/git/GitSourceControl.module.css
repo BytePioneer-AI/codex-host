@@ -674,17 +674,64 @@
   .worktreeRemoveBtn {
     min-width: 44px;
     min-height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .toolBtn:active:not(:disabled),
+  .rowActionBtn:active:not(:disabled),
+  .worktreeRemoveBtn:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .filterClear {
+    position: relative;
+  }
+
+  .filterClear::after {
+    content: "";
+    position: absolute;
+    inset: -13px;
   }
 
   .rootGroupRow,
   .repoRow,
   .dirRow,
   .fileRow,
-  .worktreeRow,
+  .worktreeRow {
+    min-height: 44px;
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .rootGroupRow:active,
+  .repoRow:active,
+  .dirRow:active,
+  .fileRow:active,
+  .worktreeRow:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+
   .confirmDangerBtn,
   .confirmCancelBtn,
   .retryBtn,
   .addRepoBtn {
     min-height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .confirmDangerBtn:active,
+  .confirmCancelBtn:active,
+  .retryBtn:active,
+  .addRepoBtn:active {
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
   }
 }

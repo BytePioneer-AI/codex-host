@@ -184,6 +184,17 @@
     height: 44px;
     min-height: 44px;
     font-size: var(--dsw-font-base-16-font-size);
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+      color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .trigger:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
   }
 
   .triggerSm {

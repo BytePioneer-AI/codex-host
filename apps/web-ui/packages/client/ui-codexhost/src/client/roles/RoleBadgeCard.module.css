@@ -1052,6 +1052,81 @@
   cursor: default;
 }
 
+@media (pointer: coarse) {
+  .hudActions {
+    gap: 16px;
+  }
+
+  .hudIconButton {
+    position: relative;
+    transition:
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy),
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .hudIconButton::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+
+  .hudIconButton:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .cardTrigger {
+    transition: transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .cardTrigger:active:not(:disabled) {
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
+  .startAction,
+  .flipBackButton {
+    position: relative;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .startAction::after,
+  .flipBackButton::after {
+    content: "";
+    position: absolute;
+    inset: -9px -4px;
+  }
+
+  .startAction:active:not(:disabled),
+  .flipBackButton:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
+  .backEditButton,
+  .backStartButton {
+    min-height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .backEditButton:active:not(:disabled),
+  .backStartButton:active:not(:disabled) {
+    opacity: 0.88;
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+}
+
 /* ==================== REDUCED MOTION ==================== */
 
 @media (prefers-reduced-motion: reduce) {

@@ -4595,6 +4595,35 @@
   .liveJumpBtn {
     position: relative;
   }
+
+  .memberPill,
+  .memberFilterBtn,
+  .memberFilterClearBtn,
+  .filterEmptyAction,
+  .liveProgressToggleBtn,
+  .liveStopBtn,
+  .liveJumpBtn,
+  .headerActionBtn,
+  .roomTitleBtn {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .memberPill:active:not(:disabled),
+  .memberFilterBtn:active:not(:disabled),
+  .memberFilterClearBtn:active:not(:disabled),
+  .filterEmptyAction:active:not(:disabled),
+  .liveProgressToggleBtn:active:not(:disabled),
+  .liveStopBtn:active:not(:disabled),
+  .liveJumpBtn:active:not(:disabled),
+  .headerActionBtn:active:not(:disabled),
+  .roomTitleBtn:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

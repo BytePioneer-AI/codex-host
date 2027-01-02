@@ -709,9 +709,62 @@
     font-size: var(--dsw-font-base-16-font-size);
   }
 
+  .searchClear {
+    position: relative;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .searchClear::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+
+  .searchClear:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
   .iconBtn {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .iconBtn:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .rowPrimary,
+  .targetLink {
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .rowPrimary:active,
+  .targetLink:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
+
+  .templateCard {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .templateCard:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
   }
 }
 

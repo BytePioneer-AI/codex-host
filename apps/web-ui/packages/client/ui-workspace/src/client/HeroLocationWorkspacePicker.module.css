@@ -326,13 +326,40 @@
 
 @media (hover: none), (pointer: coarse) {
   .trigger {
-    min-height: 34px;
-    padding: 0 11px;
+    min-height: 44px;
+    padding: 0 12px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .trigger:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
+  .searchRow {
+    height: 44px;
+  }
+
+  .searchInput {
+    font-size: var(--dsw-font-base-16-font-size);
   }
 
   .row,
   .footerAction {
-    min-height: 40px;
+    min-height: 44px;
+    font-size: var(--dsw-font-base-16-font-size);
+    transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .row:active:not(:disabled),
+  .footerAction:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
   }
 }
 

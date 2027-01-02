@@ -541,18 +541,46 @@
 }
 
 @media (pointer: coarse) {
+  .card:not(.cardTrashed):has(.cardInteractive:active) {
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
   .moreWrap {
     opacity: 1;
   }
 
   .moreButton {
+    position: relative;
     width: 34px;
     height: 34px;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .moreButton::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+  }
+
+  .moreButton:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
   }
 
   .selectCorner {
+    position: relative;
     width: 32px;
     height: 32px;
+  }
+
+  .selectCorner::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
   }
 
   .renameInput {

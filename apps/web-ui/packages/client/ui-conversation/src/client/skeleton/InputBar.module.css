@@ -775,9 +775,28 @@
 }
 
 @media (pointer: coarse) {
+  .row[data-phone-toolbar] {
+    --dsh-composer-voice-width: 44px;
+  }
+
   .row[data-phone-toolbar] .controlScroll button {
-    min-width: 30px;
+    min-width: 44px;
     min-height: 44px;
+  }
+
+  .row[data-phone-toolbar] .add,
+  .row[data-phone-toolbar] .primary {
+    width: 44px;
+    border-inline: 8px solid transparent;
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .row[data-phone-toolbar] .add:active:not(:disabled),
+  .row[data-phone-toolbar] .primary:active:not(:disabled) {
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
   }
 }
 

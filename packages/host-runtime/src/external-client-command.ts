@@ -37,7 +37,7 @@ export function createExternalCommandProjection(params: {
   harnessId: string;
   invocation: string;
   arguments_?: JsonObject | undefined;
-}): { manualCompaction: boolean; argumentText: string; projection: ProjectedTurn } {
+}): { manualCompaction: boolean; correlateInput: boolean; projection: ProjectedTurn } {
   const manualCompaction = isManualCompactionInvocation(params.invocation);
   const argumentText =
     typeof params.arguments_?.text === "string" ? params.arguments_.text.trim() : "";
@@ -50,7 +50,8 @@ export function createExternalCommandProjection(params: {
   const startedAtMs = Date.now();
   return {
     manualCompaction,
-    argumentText,
+    // Keep typed arguments visible when no conversation input will carry them.
+    correlateInput: snapshotInput !== undefined || (manualCompaction && !argumentText),
     projection: {
       startedAtMs,
       projector: new CodexTurnProjector({
@@ -67,16 +68,11 @@ export function createExternalCommandProjection(params: {
 export function createExternalClientCommand(
   invocation: string,
   turn: JsonObject,
-  options?: {
-    manualCompaction?: boolean | undefined;
-    argumentText?: string | undefined;
-    clientUserMessageId?: string | undefined;
-  },
+  clientUserMessageId?: string,
 ): ExternalClientCommand {
-  const { manualCompaction, argumentText, clientUserMessageId } = options ?? {};
   return {
     name: invocation.slice(1),
-    ...(manualCompaction && !argumentText && clientUserMessageId ? { clientUserMessageId } : {}),
+    ...(clientUserMessageId ? { clientUserMessageId } : {}),
     turn,
   };
 }

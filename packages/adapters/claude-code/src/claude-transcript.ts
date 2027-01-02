@@ -175,7 +175,8 @@ export async function readClaudeNativeTitle(input: {
   }
   if (!transcript) return null;
   let customTitle: string | null = null;
-  let generatedTitle: string | null = null;
+  let aiTitle: string | null = null;
+  let summaryTitle: string | null = null;
   try {
     for await (const line of transcriptLines(createReadStream(transcript))) {
       if (!CLAUDE_TITLE_RECORD.test(line)) continue;
@@ -190,13 +191,13 @@ export async function readClaudeNativeTitle(input: {
       if (entry.type === "custom-title") {
         customTitle = normalizeClaudeNativeTitle(entry.customTitle);
       } else if (entry.type === "ai-title") {
-        generatedTitle = normalizeClaudeNativeTitle(entry.aiTitle);
+        aiTitle = normalizeClaudeNativeTitle(entry.aiTitle);
       } else if (entry.type === "summary") {
-        generatedTitle = normalizeClaudeNativeTitle(entry.summary) ?? generatedTitle;
+        summaryTitle = normalizeClaudeNativeTitle(entry.summary) ?? summaryTitle;
       }
     }
   } catch {
     return null;
   }
-  return customTitle ?? generatedTitle;
+  return customTitle ?? aiTitle ?? summaryTitle;
 }

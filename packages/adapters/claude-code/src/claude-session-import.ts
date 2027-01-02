@@ -97,7 +97,8 @@ async function readCandidate(
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   let cwd: string | null = null;
   let customTitle: string | null = null;
-  let generatedTitle: string | null = null;
+  let aiTitle: string | null = null;
+  let summaryTitle: string | null = null;
   let firstPrompt: string | null = null;
   let hasConversation = false;
   try {
@@ -119,9 +120,9 @@ async function readCandidate(
       if (entry.type === "custom-title") {
         customTitle = cleanText(entry.customTitle);
       } else if (entry.type === "ai-title") {
-        generatedTitle = cleanText(entry.aiTitle);
+        aiTitle = cleanText(entry.aiTitle);
       } else if (entry.type === "summary") {
-        generatedTitle = cleanText(entry.summary) ?? generatedTitle;
+        summaryTitle = cleanText(entry.summary) ?? summaryTitle;
       } else if (entry.type === "user" || entry.type === "assistant") {
         hasConversation = true;
         if (!firstPrompt && entry.type === "user") firstPrompt = userText(entry.message);
@@ -139,7 +140,7 @@ async function readCandidate(
   if (!(await stat(resolvedCwd)).isDirectory()) return null;
   const candidate = sessionImportCandidate({
     nativeSessionId,
-    title: customTitle ?? generatedTitle ?? firstPrompt,
+    title: customTitle ?? aiTitle ?? summaryTitle ?? firstPrompt,
     updatedAt: before.mtimeMs,
     cwd: resolvedCwd,
   });

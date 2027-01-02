@@ -1,6 +1,9 @@
 // Host clipboard write shared by Web UI copy controls. Success feedback stays
 // with each control; this helper reports whether the host accepted a write and
-// leaves focus where it found it.
+// leaves focus where it found it. A successful write is the one place every copy
+// control passes through, so the success haptic lives here.
+
+import { triggerMobileHapticNotification } from "./mobile-haptics.ts";
 
 /**
  * Attempt the async Clipboard API write.
@@ -27,6 +30,12 @@ async function writeWithClipboardApi(text: string): Promise<boolean> {
  * @returns true only when the host accepted the write.
  */
 export async function writeClipboard(text: string): Promise<boolean> {
+  const copied = await writePlainText(text);
+  if (copied) triggerMobileHapticNotification("success");
+  return copied;
+}
+
+async function writePlainText(text: string): Promise<boolean> {
   // lib.dom types clipboard non-optional, but insecure contexts omit it —
   // that runtime gap is exactly what this guard detects.
   /* oxlint-disable-next-line typescript/no-unnecessary-condition */
@@ -129,6 +138,7 @@ export async function writeAsyncClipboard(
       const item = new ClipboardItem({ "text/plain": blobPromise });
       await navigator.clipboard.write([item]);
       if (signal?.aborted) return "aborted";
+      triggerMobileHapticNotification("success");
       return "copied";
     } catch {
       if (signal?.aborted) return "aborted";
@@ -163,6 +173,7 @@ export async function writeRichClipboard(payload: {
         "text/html": new Blob([payload.html], { type: "text/html" }),
       });
       await navigator.clipboard.write([item]);
+      triggerMobileHapticNotification("success");
       return true;
     } catch {
       // Fall through to plain-text clipboard write.

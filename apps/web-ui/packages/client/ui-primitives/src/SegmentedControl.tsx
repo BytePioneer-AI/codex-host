@@ -9,6 +9,7 @@
 import { useEffect, useRef } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import clsx from "clsx";
+import { triggerMobileHapticSelection } from "./mobile-haptics.ts";
 import css from "./SegmentedControl.module.css";
 
 /** One segment of a {@link SegmentedControl}. */
@@ -141,7 +142,9 @@ export function SegmentedControl<Value extends string>({
             title={option.title}
             className={css.tab}
             onClick={() => {
-              if (!active) onChange(option.value);
+              if (active) return;
+              triggerMobileHapticSelection();
+              onChange(option.value);
             }}
             onKeyDown={onKeyDown}
           >

@@ -62,6 +62,22 @@ describe("mobile-haptics", () => {
     expect(notification).toHaveBeenNthCalledWith(2, "success");
   });
 
+  it("feels a result once when its control and its toast both report it", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    const notification = vi.fn();
+    installWindow({ version: 1, impact: vi.fn(), selection: vi.fn(), notification });
+
+    triggerMobileHapticNotification("success");
+    triggerMobileHapticNotification("success");
+    expect(notification).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(10_600);
+    triggerMobileHapticNotification("success");
+    triggerMobileHapticNotification("error");
+    expect(notification.mock.calls).toEqual([["success"], ["success"], ["error"]]);
+    now.mockRestore();
+  });
+
   it("swallows errors thrown by a broken native bridge", () => {
     installWindow({
       version: 1,

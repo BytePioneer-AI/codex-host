@@ -16,6 +16,7 @@ import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import { SlidingListHighlight } from "./SlidingListHighlight.tsx";
 import { usePresenceExit } from "./usePresenceExit.ts";
 import { MenuContext, MenuSubmenuItemContext } from "./menu-context.ts";
+import { triggerMobileHapticSelection } from "./mobile-haptics.ts";
 import type { MenuContextValue } from "./menu-context.ts";
 import css from "./Menu.module.css";
 
@@ -156,6 +157,18 @@ export function MenuItemButton({
   );
 }
 
+/** Picking a value ticks; rows that only run a command stay silent. */
+function tickSelection(
+  entry: MenuItem,
+  selectedId: string | undefined,
+  selectedIds: readonly string[] | undefined,
+): void {
+  const toggles = entry.role === "menuitemcheckbox";
+  const selected = entry.id === selectedId || selectedIds?.includes(entry.id) === true;
+  const picks = selectedId !== undefined || selectedIds !== undefined;
+  if (toggles || (picks && !selected)) triggerMobileHapticSelection();
+}
+
 function isSeparator(entry: MenuEntry): entry is MenuSeparator {
   return "type" in entry && entry.type === "separator";
 }
@@ -260,6 +273,7 @@ function DataMenuSubmenu({
               aria-keyshortcuts={sub.shortcut?.aria}
               onClick={() => {
                 if (leaving) return;
+                tickSelection(sub, selectedId, selectedIds);
                 onSelect?.(sub.id);
                 onAfterSelect();
               }}
@@ -369,7 +383,7 @@ export function Menu({
 }: {
   open: boolean;
   /** Opt sidebar menus into the phone drawer's internal view, preserving their rows. */
-  phoneSidebarTitle?: string;
+  phoneSidebarTitle?: string | undefined;
   phoneSidebarDetails?: ReactNode;
   /** Explicit session-list return, rendered only in the phone sidebar view. */
   phoneSidebarFooterBackLabel?: string;
@@ -993,6 +1007,7 @@ export function Menu({
               setOpenSubmenuId((current) => (phoneView && current === entry.id ? null : entry.id));
               return;
             }
+            tickSelection(entry, selectedId, selectedIds);
             onSelect?.(entry.id);
           }}
         >

@@ -5,6 +5,7 @@ import {
   Menu,
   Toast,
   Tooltip,
+  triggerMobileHapticImpact,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { catalogModelOf } from "./fast-model.ts";
@@ -127,7 +128,11 @@ export function FastToggle({
             aria-label="Fast"
             aria-pressed={enabled}
             disabled={disabled}
-            onClick={() => fastModel && choose(enabled ? model.id : fastModel)}
+            onClick={() => {
+              if (!fastModel) return;
+              triggerMobileHapticImpact("light");
+              choose(enabled ? model.id : fastModel);
+            }}
           >
             {bolt}
           </button>

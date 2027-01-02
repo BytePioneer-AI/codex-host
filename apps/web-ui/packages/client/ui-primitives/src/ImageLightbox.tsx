@@ -30,6 +30,7 @@ import {
   isCrossOriginHttpUrl,
   recordLightboxContextMenu,
   registerLightboxContextOwner,
+  sameContextImageUrl,
 } from "./lightbox-image-actions.ts";
 import { computeWheelZoom, normalizeWheelDelta } from "./image-viewport-math.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
@@ -58,6 +59,27 @@ function isActiveLightboxImageTarget(
 
 function readLightboxImageContextSrc(img: HTMLImageElement): string {
   return img.currentSrc || img.src || img.getAttribute("src") || "";
+}
+
+function supportsImageClipboardWrite(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.write === "function" &&
+    typeof ClipboardItem === "function"
+  );
+}
+
+function isOriginalElementDecoded(
+  img: HTMLImageElement | null,
+  hookReady: boolean,
+): img is HTMLImageElement {
+  return (
+    img !== null &&
+    !img.hidden &&
+    img.isConnected &&
+    img.complete &&
+    (img.naturalWidth > 0 || hookReady)
+  );
 }
 
 function hasOpenMoreToolsSheet(root: HTMLElement | null): boolean {
@@ -582,9 +604,16 @@ export function ImageLightbox({
         : sessionId;
   const leavingRef = useRef(leaving);
   const showOriginalRef = useRef(showOriginal);
+  const originalReadyRef = useRef(original.ready);
   const hasImageRef = useRef(hasImage);
   const annotatorMountedRef = useRef(annotatorMounted);
   const snapshotRef = useRef<LightboxSnapshot | null>(snapshot);
+  const contextMenuTargetRef = useRef<{
+    readonly img: HTMLImageElement;
+    readonly overlayKey: string | number | null;
+    readonly srcUrl: string;
+    readonly originalReadyAtMenuOpen: boolean;
+  } | null>(null);
 
   const cancelAllPreviewActions = useCallback(() => {
     actionGenRef.current += 1;
@@ -600,6 +629,7 @@ export function ImageLightbox({
       window.clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = null;
     }
+    contextMenuTargetRef.current = null;
     invalidateLightboxContextMenu(contextOwnerId);
     setPendingActions((prev) =>
       prev.download || prev.copy ? { download: false, copy: false } : prev,
@@ -771,6 +801,7 @@ export function ImageLightbox({
     sessionIdRef.current = sessionId;
     leavingRef.current = leaving;
     showOriginalRef.current = showOriginal;
+    originalReadyRef.current = original.ready;
     hasImageRef.current = hasImage;
     annotatorMountedRef.current = annotatorMounted;
     snapshotRef.current = snapshot;
@@ -808,20 +839,52 @@ export function ImageLightbox({
   }, [mounted]);
 
   useEffect(() => {
+    contextMenuTargetRef.current = null;
+    invalidateLightboxContextMenu(contextOwnerId);
+  }, [annotatorMounted, contextOwnerId]);
+
+  useEffect(() => {
     if (!activeOpen) return;
     return registerLightboxContextOwner(contextOwnerId, (detail, recorded) => {
+      const menuTarget = contextMenuTargetRef.current;
+      contextMenuTargetRef.current = null;
       if (leavingRef.current || !hasImageRef.current) return "cancel";
       if (recorded.overlayKey !== overlayKeyRef.current) return "cancel";
       const snap = snapshotRef.current;
       if (snap === null) return "cancel";
       if (detail.action === "copy") {
+        const originalImg = original.props.ref.current;
         const originalReadyNow =
           showOriginalRef.current &&
+          snap.src !== "" &&
           snap.original?.pending !== true &&
-          snap.original?.failed !== true;
-        if (originalReadyNow && isCrossOriginHttpUrl(snap.src)) {
-          // Let the desktop shell fall back to native copyImageAt for valid current CORS-restricted external images.
+          snap.original?.failed !== true &&
+          isOriginalElementDecoded(originalImg, originalReadyRef.current);
+        const currentOriginalSrc =
+          originalImg !== null ? readLightboxImageContextSrc(originalImg) : "";
+        const nativeTargetMatchesCurrentOriginal =
+          originalReadyNow &&
+          menuTarget !== null &&
+          menuTarget.originalReadyAtMenuOpen &&
+          menuTarget.img === originalImg &&
+          menuTarget.overlayKey === overlayKeyRef.current &&
+          sameContextImageUrl(menuTarget.srcUrl, snap.src) &&
+          sameContextImageUrl(recorded.srcUrl, snap.src) &&
+          sameContextImageUrl(currentOriginalSrc, snap.src) &&
+          (detail.srcUrl === undefined || sameContextImageUrl(detail.srcUrl, snap.src));
+        const canWriteClipboard = supportsImageClipboardWrite();
+        if (
+          nativeTargetMatchesCurrentOriginal &&
+          (isCrossOriginHttpUrl(snap.src) || !canWriteClipboard)
+        ) {
+          // Let the desktop shell fall back to native copyImageAt when the right-click target is
+          // the current ready original and browser clipboard copy cannot run (CORS or HTTP LAN).
           return "fallback";
+        }
+        if (!canWriteClipboard) {
+          // Without Clipboard API, cancel instead of copying a thumbnail or triggering a doomed
+          // browser copy that would leave an error toast behind.
+          return "cancel";
         }
         void runPreviewActionRef.current("copy");
         return "handled";
@@ -829,7 +892,7 @@ export function ImageLightbox({
       void runPreviewActionRef.current("download");
       return "handled";
     });
-  }, [activeOpen, contextOwnerId]);
+  }, [activeOpen, contextOwnerId, original.props.ref]);
 
   useBackDismiss(closeRef, activeOpen, onClose);
 
@@ -850,6 +913,7 @@ export function ImageLightbox({
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape") {
+        contextMenuTargetRef.current = null;
         invalidateLightboxContextMenu(contextOwnerId);
         if (event === yieldedMoreEscEvent) return;
         if (hasOpenMoreToolsSheet(viewRef.current)) {
@@ -975,6 +1039,7 @@ export function ImageLightbox({
       data-image-annotator-native={annotatorMounted ? "" : undefined}
       onContextMenuCapture={(event) => {
         if (!isActiveLightboxImageTarget(event.target, frameRef.current)) {
+          contextMenuTargetRef.current = null;
           clearLightboxContextMenu();
         }
       }}
@@ -1004,11 +1069,19 @@ export function ImageLightbox({
             draggable={false}
             data-lightbox-image=""
             onContextMenu={(event) => {
-              recordLightboxContextMenu(
-                contextOwnerId,
-                activeOverlayKey,
-                readLightboxImageContextSrc(event.currentTarget),
-              );
+              const targetSrc = readLightboxImageContextSrc(event.currentTarget);
+              contextMenuTargetRef.current = {
+                img: event.currentTarget,
+                overlayKey: activeOverlayKey,
+                srcUrl: targetSrc,
+                originalReadyAtMenuOpen:
+                  showOriginal &&
+                  snapshot.src !== "" &&
+                  snapshot.original?.pending !== true &&
+                  snapshot.original?.failed !== true &&
+                  isOriginalElementDecoded(event.currentTarget, original.ready),
+              };
+              recordLightboxContextMenu(contextOwnerId, activeOverlayKey, targetSrc);
             }}
           />
         )}
@@ -1023,6 +1096,7 @@ export function ImageLightbox({
             draggable={false}
             data-lightbox-image=""
             onContextMenu={(event) => {
+              contextMenuTargetRef.current = null;
               recordLightboxContextMenu(
                 contextOwnerId,
                 activeOverlayKey,
@@ -1048,6 +1122,7 @@ export function ImageLightbox({
           }
           onActiveToolChange={(nextTool) => {
             if (nextTool !== "view") {
+              contextMenuTargetRef.current = null;
               invalidateLightboxContextMenu(contextOwnerId);
             }
           }}

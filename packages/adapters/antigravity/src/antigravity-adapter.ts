@@ -126,7 +126,7 @@ import { AntigravityReplyText } from "./reply-text.js";
 import {
   readNativeGenericToolOutputSync,
   readNativeStepWatermark,
-  readNativeTurnCompactions,
+  readNativeTurnCompactionState,
 } from "./native-replay.js";
 import { normalizeAntigravityNativeTitle, readNativeSessionTitle } from "./native-title.js";
 import { observeNativeTurnCount, readNativeTurnCount } from "./native-turn-boundaries.js";
@@ -2131,6 +2131,7 @@ export class AntigravitySession implements HarnessSession {
         this.#confirmedCount = confirmedCount;
         confirmedCheckpoint = key;
       }
+      await this.#syncTurnCompactions(turn, true);
       await this.#trackUsageWork(
         Promise.resolve(this.#usageWork).then(() =>
           this.#collectUsage({
@@ -2140,7 +2141,6 @@ export class AntigravitySession implements HarnessSession {
           }),
         ),
       );
-      await this.#syncTurnCompactions(turn, true);
       this.#scheduleUsageRetry();
     } catch (error) {
       const normalized = normalizeAntigravityError(error);
@@ -2444,7 +2444,7 @@ export class AntigravitySession implements HarnessSession {
     const fingerprint = await readNativeDbFingerprint(turn.dbPath);
     if (!this.#isCurrent(turn) || turn.cancelled) return;
     if (!force && fingerprint !== null && fingerprint === turn.compactionDbFingerprint) return;
-    const compactions = await readNativeTurnCompactions(
+    const { compactions, hasUnfollowedSucceededCompaction } = await readNativeTurnCompactionState(
       turn.dbPath,
       turn.compactionAfterStep,
       (createdAtMs) =>
@@ -2469,6 +2469,12 @@ export class AntigravitySession implements HarnessSession {
         turnId: turn.turnId,
         snapshot: { item, outcome: compactionOutcome(compaction) },
       });
+    }
+    if (hasUnfollowedSucceededCompaction && this.#usage?.clearContextWindow()) {
+      const usage = this.#usage.currentUsage();
+      this.#lastUsageKey = JSON.stringify(usage);
+      this.#lastUsageTurnId = turn.turnId;
+      this.#emit({ type: "session.usage.changed", usage, observedForTurnId: turn.turnId });
     }
   }
   #finish(

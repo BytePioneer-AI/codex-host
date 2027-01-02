@@ -243,22 +243,31 @@ function decodeCheckpointEvent(
   };
 }
 
-/** Read terminal compaction checkpoints committed for the active foreground Turn after a watermark. */
-export async function readNativeTurnCompactions(
+export interface NativeTurnCompactionState {
+  readonly compactions: NativeCompactionEvent[];
+  readonly hasUnfollowedSucceededCompaction: boolean;
+}
+
+/** Read terminal compaction checkpoints and whether a succeeded compaction still awaits a later foreground reply. */
+export async function readNativeTurnCompactionState(
   dbPath: string,
   afterStepIndex: number,
   inPromptWindow?: (createdAtMs: number | undefined) => boolean,
-): Promise<NativeCompactionEvent[]> {
+): Promise<NativeTurnCompactionState> {
+  const empty: NativeTurnCompactionState = {
+    compactions: [],
+    hasUnfollowedSucceededCompaction: false,
+  };
   const { DatabaseSync } = await import("node:sqlite");
   let db: DatabaseSync;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
   } catch {
-    return [];
+    return empty;
   }
   try {
     db.exec("BEGIN");
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) return [];
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) return empty;
     const compactions: NativeCompactionEvent[] = [];
     const foregroundRuns = new Set<string>();
     const wakeRuns = new Set<string>();
@@ -266,6 +275,8 @@ export async function readNativeTurnCompactions(
     const pendingPlanHandoffs: Array<{ direction: PlanDirection; owner: "foreground" | "wake" }> =
       [];
     let latestOwner: "foreground" | "wake" | undefined;
+    let latestSucceededCompactionStep: number | undefined;
+    let latestForegroundPlannerStep: number | undefined;
     let seenUserInput = false;
     const hasMetadata = (db.prepare("PRAGMA table_info(steps)").all() as { name?: unknown }[]).some(
       (column) => column.name === "metadata",
@@ -340,6 +351,9 @@ export async function readNativeTurnCompactions(
         const owner = resolveRunOwner(stepRun);
         if (!owner) continue;
         latestOwner = owner;
+        if (owner === "foreground" && row.status === DONE) {
+          latestForegroundPlannerStep = idx;
+        }
         const body = nested(step, 20);
         for (const field of body) {
           if (field.number !== 7 || field.wire !== 2) continue;
@@ -367,14 +381,32 @@ export async function readNativeTurnCompactions(
       if (stepRun && wakeRuns.has(stepRun)) continue;
       if (stepRun && foregroundRuns.size > 0 && !foregroundRuns.has(stepRun)) continue;
       const event = decodeCheckpointEvent(idx, row.status, step);
-      if (event) compactions.push(event);
+      if (event) {
+        compactions.push(event);
+        if (event.status === "succeeded") latestSucceededCompactionStep = idx;
+      }
     }
-    return compactions;
+    return {
+      compactions,
+      hasUnfollowedSucceededCompaction:
+        latestSucceededCompactionStep !== undefined &&
+        (latestForegroundPlannerStep === undefined ||
+          latestForegroundPlannerStep < latestSucceededCompactionStep),
+    };
   } catch {
-    return [];
+    return empty;
   } finally {
     db.close();
   }
+}
+
+/** Read terminal compaction checkpoints committed for the active foreground Turn after a watermark. */
+export async function readNativeTurnCompactions(
+  dbPath: string,
+  afterStepIndex: number,
+  inPromptWindow?: (createdAtMs: number | undefined) => boolean,
+): Promise<NativeCompactionEvent[]> {
+  return (await readNativeTurnCompactionState(dbPath, afterStepIndex, inPromptWindow)).compactions;
 }
 
 export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHistoryOptions) {

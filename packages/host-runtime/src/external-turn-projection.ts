@@ -1,5 +1,5 @@
 import type { StoredThreadRecordV1, StoredTurnMappingV1 } from "@codexhost/mapping-store";
-import type { HostEvent } from "@codexhost/harness-adapter";
+import type { HostEvent, HostItemOutcome } from "@codexhost/harness-adapter";
 import {
   CodexTurnProjector,
   type JsonObject,
@@ -336,7 +336,10 @@ export interface ExternalTurnProjectionHost {
     wireItems: readonly JsonObject[],
   ): void;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
-  onThreadCompacted?(thread: ExternalThread): void;
+  onThreadCompacted?(
+    thread: ExternalThread,
+    outcomeStatus?: HostItemOutcome["status"],
+  ): void | Promise<void>;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
   /** Turns started by an explicit /compact command, announced when compaction begins. */
   readonly manualCompactionTurns: WeakMap<ExternalThread, HostTurnId>;
@@ -599,7 +602,7 @@ export class ExternalTurnProjection {
       });
     }
     if (event.type === "item.completed" && event.snapshot.item.type === "contextCompaction") {
-      this.#host.onThreadCompacted?.(thread);
+      await this.#host.onThreadCompacted?.(thread, event.snapshot.outcome.status);
     }
     if (event.type === "item.completed" && projection.projector.completed) {
       const index = thread.turns.findIndex((turn) => turn.id === event.turnId);

@@ -1683,4 +1683,157 @@ describe("external thread persisted usage snapshot", () => {
       }
     }
   });
+
+  it("drops stale cold-restored context usage on succeeded compaction while keeping cumulative totals and post-compaction live context", async () => {
+    const adapter1 = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const first = createFixture({
+      externalAdapters: new Map([[adapter1.harnessId, adapter1]]),
+    });
+    const mappingStoreDirectory = first.mappingStoreDirectory;
+    let second: ReturnType<typeof createFixture> | undefined;
+    let third: ReturnType<typeof createFixture> | undefined;
+    let firstClosed = false;
+    let secondClosed = false;
+    let nextId = 3_100;
+    const inspectUsage = async (host: ReturnType<typeof createFixture>, threadId: string) => {
+      const id = nextId++;
+      writeRequest(host.desktopInput, {
+        id,
+        method: "codexhost/thread/usage/inspect",
+        params: { threadId },
+      });
+      const response = await host.collector.waitFor((message) => message.id === id);
+      return threadUsageInspectionSchema.parse(response.result).usage;
+    };
+
+    try {
+      const threadId = await startPiThread(first);
+      const turn1Id = await startPiTurn(first, threadId, nextId++);
+      await first.collector.waitFor((message) => turnEvent(message, "turn/started", turn1Id));
+      const session1 = adapter1.sessions[0];
+      if (!session1) throw new Error("Missing first session");
+      session1.publishUsage({
+        inputTokens: 4_000,
+        outputTokens: 1_000,
+        totalTokens: 5_000,
+        contextUsedTokens: 342_000,
+        contextWindowTokens: 512_000,
+        contextUsagePercent: (342_000 / 512_000) * 100,
+      });
+      session1.appendText("reply");
+      session1.succeedTurn();
+      await first.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1Id));
+      const persisted = session1.persistedSnapshot();
+      const nativeRef = session1.initialState.nativeRef;
+      if (!nativeRef) throw new Error("Missing native ref");
+      await closeFixture(first);
+      firstClosed = true;
+
+      // Reopen cold so usage comes from restoredUsageSnapshot, then run failed & succeeded compactions.
+      const adapter2 = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      vi.spyOn(adapter2, "open").mockImplementation(async (input) => {
+        if (input.kind !== "resume") throw new Error("Expected resume");
+        const resumed = new FakeHarnessSession(
+          adapter2.harnessId,
+          adapter2.catalog,
+          adapter2.catalog.defaultModel,
+          nativeRef,
+          persisted,
+        );
+        adapter2.sessions.push(resumed);
+        return { ok: true, value: resumed };
+      });
+      second = createFixture({
+        mappingStoreDirectory,
+        externalAdapters: new Map([[adapter2.harnessId, adapter2]]),
+      });
+
+      const turn2Id = await startPiTurn(second, threadId, nextId++);
+      await second.collector.waitFor((message) => turnEvent(message, "turn/started", turn2Id));
+      const session2 = adapter2.sessions[0];
+      if (!session2) throw new Error("Missing resumed session");
+      // Emit cumulative tokens without context (typical replay before first live usage_update).
+      session2.publishUsage({ inputTokens: 4_000, outputTokens: 1_000, totalTokens: 5_000 });
+      expect(await inspectUsage(second, threadId)).toMatchObject({
+        totalTokens: 5_000,
+        contextUsedTokens: 342_000,
+        contextWindowTokens: 512_000,
+      });
+
+      // Failed compaction must NOT drop restored context.
+      const failedCompact = session2.startContextCompaction();
+      session2.completeItem(failedCompact, {
+        status: "failed",
+        error: { code: "nativeFailure", message: "compact failed", retryable: true },
+      });
+      expect(await inspectUsage(second, threadId)).toMatchObject({
+        contextUsedTokens: 342_000,
+        contextWindowTokens: 512_000,
+      });
+
+      // Succeeded compaction clears stale cold-restored context while preserving cumulative totals.
+      const succeededCompact = session2.startContextCompaction();
+      session2.completeItem(succeededCompact, { status: "succeeded" });
+      session2.succeedTurn();
+      await second.collector.waitFor((message) => turnEvent(message, "turn/completed", turn2Id));
+
+      const afterCompact = await inspectUsage(second, threadId);
+      expect(afterCompact).toMatchObject({ totalTokens: 5_000 });
+      expect(afterCompact?.contextUsedTokens).toBeUndefined();
+      expect(afterCompact?.contextWindowTokens).toBeUndefined();
+      expect(afterCompact?.contextUsagePercent).toBeUndefined();
+
+      // Persisted snapshot on restart also stays free of pre-compaction context.
+      await closeFixture(second);
+      secondClosed = true;
+      third = createFixture({ mappingStoreDirectory });
+      const coldAfterCompact = await inspectUsage(third, threadId);
+      expect(coldAfterCompact).toMatchObject({ totalTokens: 5_000 });
+      expect(coldAfterCompact?.contextUsedTokens).toBeUndefined();
+      expect(coldAfterCompact?.contextWindowTokens).toBeUndefined();
+      expect(coldAfterCompact?.contextUsagePercent).toBeUndefined();
+
+      // When an adapter reports fresh post-compaction context before compaction completes, keep it.
+      const adapter3 = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      const freshHost = createFixture({
+        externalAdapters: new Map([[adapter3.harnessId, adapter3]]),
+      });
+      try {
+        const freshThreadId = await startPiThread(freshHost);
+        const freshTurnId = await startPiTurn(freshHost, freshThreadId, nextId++);
+        await freshHost.collector.waitFor((message) =>
+          turnEvent(message, "turn/started", freshTurnId),
+        );
+        const freshSession = adapter3.sessions[0];
+        if (!freshSession) throw new Error("Missing fresh session");
+        const compactId = freshSession.startContextCompaction();
+        freshSession.publishUsage({
+          contextUsedTokens: 18_000,
+          contextWindowTokens: 200_000,
+          contextUsagePercent: 9,
+        });
+        freshSession.completeItem(compactId, { status: "succeeded" });
+        freshSession.succeedTurn();
+        await freshHost.collector.waitFor((message) =>
+          turnEvent(message, "turn/completed", freshTurnId),
+        );
+        expect(await inspectUsage(freshHost, freshThreadId)).toMatchObject({
+          contextUsedTokens: 18_000,
+          contextWindowTokens: 200_000,
+          contextUsagePercent: 9,
+        });
+      } finally {
+        await stopFixture(freshHost);
+      }
+    } finally {
+      if (third) await stopFixture(third);
+      else if (second) {
+        if (!secondClosed) await closeFixture(second);
+        await rm(mappingStoreDirectory, { recursive: true, force: true });
+      } else {
+        if (!firstClosed) await closeFixture(first);
+        await rm(mappingStoreDirectory, { recursive: true, force: true });
+      }
+    }
+  });
 });

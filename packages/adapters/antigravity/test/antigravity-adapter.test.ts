@@ -5830,6 +5830,138 @@ describe("Antigravity idle wake Turns", () => {
     }
   });
 
+  it("clears stale context usage after succeeded compaction until a later planner response reports new usage", async () => {
+    const { home, session, outputs, transport, db } = await setup();
+    const latestUsage = () =>
+      events(outputs)
+        .filter((event) => event.type === "session.usage.changed")
+        .at(-1)?.usage;
+    try {
+      const sessionId = required(transport.sessionId);
+      const log = path.join(
+        home,
+        ".gemini/antigravity-cli/brain",
+        sessionId,
+        ".system_generated/logs/transcript.jsonl",
+      );
+      await mkdir(path.dirname(log), { recursive: true });
+      await writeFile(
+        log,
+        `${JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          step_index: 1,
+          model: "gemini-4-neon-xhigh",
+          input_tokens: 2_382,
+          cache_read_tokens: 338_741,
+          output_tokens: 890,
+        })}\n`,
+      );
+      // Turn 1 settles with pre-compaction context usage.
+      transport.eventHandler?.({ type: "usage.context", used: 342_013, size: 512_000 });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t1");
+      expect(latestUsage()).toMatchObject({
+        totalTokens: 342_013,
+        contextUsedTokens: 342_013,
+        contextWindowTokens: 512_000,
+      });
+
+      // Turn 2: failed compaction must NOT clear existing context usage.
+      transport.result = deferred();
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t2"),
+          input: [{ type: "text", text: "/compact" }],
+        }),
+      ).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+      userStep(db, 2, "/compact", "compact-fail");
+      checkpointStep(db, 3, { status: 7, run: "compact-fail", error: "Compaction failed" });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t2");
+      expect(
+        events(outputs).some(
+          (event) =>
+            event.type === "item.completed" &&
+            event.turnId === "t2" &&
+            event.snapshot.item.type === "contextCompaction" &&
+            event.snapshot.outcome.status === "failed",
+        ),
+      ).toBe(true);
+      expect(latestUsage()).toMatchObject({
+        contextUsedTokens: 342_013,
+        contextWindowTokens: 512_000,
+      });
+
+      // Turn 3: succeeded /compact clears stale context usage (even when CHECKPOINT itself emits usage_update)
+      // while keeping cumulative session token totals.
+      transport.result = deferred();
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t3"),
+          input: [{ type: "text", text: "/compact" }],
+        }),
+      ).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(3));
+      userStep(db, 4, "/compact", "compact-ok");
+      checkpointStep(db, 5, { status: 3, run: "compact-ok", summary: "Compacted" });
+      transport.eventHandler?.({ type: "usage.context", used: 346_954, size: 512_000 });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t3");
+      expect(
+        events(outputs).some(
+          (event) =>
+            event.type === "item.completed" &&
+            event.turnId === "t3" &&
+            event.snapshot.item.type === "contextCompaction" &&
+            event.snapshot.outcome.status === "succeeded",
+        ),
+      ).toBe(true);
+      const afterCompact = latestUsage();
+      expect(afterCompact).toMatchObject({ totalTokens: 342_013 });
+      expect(afterCompact?.contextUsedTokens).toBeUndefined();
+      expect(afterCompact?.contextWindowTokens).toBeUndefined();
+      expect(afterCompact?.contextUsagePercent).toBeUndefined();
+
+      // Turn 4: passive compaction followed by a DONE planner response in the same turn keeps the new post-compaction usage.
+      transport.result = deferred();
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t4"),
+          input: [{ type: "text", text: "continue" }],
+        }),
+      ).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(4));
+      userStep(db, 6, "continue", "passive-ok");
+      checkpointStep(db, 7, { status: 3, run: "passive-ok", summary: "Auto compacted" });
+      answerStep(db, 8, "Resumed after compaction", "passive-ok");
+      transport.eventHandler?.({ type: "usage.context", used: 20_115, size: 512_000 });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t4");
+      expect(
+        events(outputs).some(
+          (event) =>
+            event.type === "item.completed" &&
+            event.turnId === "t4" &&
+            event.snapshot.item.type === "contextCompaction" &&
+            event.snapshot.outcome.status === "succeeded",
+        ),
+      ).toBe(true);
+      expect(latestUsage()).toMatchObject({
+        contextUsedTokens: 20_115,
+        contextWindowTokens: 512_000,
+      });
+
+      await session.close();
+    } finally {
+      db.close();
+    }
+  });
+
   it("requires a fresh native user step for a confirmed steer, even for repeated text", async () => {
     const { session, transport, outputs, db } = await setup();
     try {

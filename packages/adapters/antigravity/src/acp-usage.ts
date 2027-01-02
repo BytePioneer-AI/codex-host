@@ -161,11 +161,15 @@ function usageMatches(actual: HostUsage, expected: HostUsage, exact: boolean): b
 interface ParsedTranscript {
   steps: Map<number, HostUsageRequest | null>;
   toolCallSteps: Set<number>;
+  latestCompactionStep?: number;
+  latestPlannerStep?: number;
   fileComplete: boolean;
 }
 interface TranscriptRequests {
   steps: Map<number, HostUsageRequest | null>;
   toolCallSteps: Set<number>;
+  latestCompactionStep?: number;
+  latestPlannerStep?: number;
   complete: boolean;
   metadata: Map<number, AntigravityRequestMetadata> | null;
 }
@@ -313,6 +317,12 @@ export class AntigravitySessionUsageTracker {
     return this.currentUsage();
   }
 
+  clearContextWindow(): boolean {
+    if (!this.#acpContext) return false;
+    this.#acpContext = undefined;
+    return true;
+  }
+
   beginTurn(startedAtMs = Date.now(), turnId?: HostTurnId): void {
     this.#timingTurn = { startedAtMs, ...(turnId && { turnId }) };
     this.#turnBase = this.#pending
@@ -372,6 +382,14 @@ export class AntigravitySessionUsageTracker {
   }> {
     const transcript = await this.#read(signal);
     const { requests } = this.#consume(transcript, true);
+    if (
+      !this.#turnActive &&
+      transcript.latestCompactionStep !== undefined &&
+      (transcript.latestPlannerStep === undefined ||
+        transcript.latestPlannerStep < transcript.latestCompactionStep)
+    ) {
+      this.#acpContext = undefined;
+    }
     this.#reconcile();
     return { requests, complete: this.#historyComplete(), usage: this.currentUsage() };
   }
@@ -632,10 +650,22 @@ export class AntigravitySessionUsageTracker {
           parsed.fileComplete = false;
           continue;
         }
+        if (record.type === "CHECKPOINT") {
+          if (record.status === "DONE" && count(record.step_index)) {
+            parsed.latestCompactionStep = Math.max(
+              parsed.latestCompactionStep ?? -1,
+              record.step_index,
+            );
+          }
+          continue;
+        }
         if (record.type !== "PLANNER_RESPONSE") continue;
         if (!count(record.step_index)) {
           parsed.fileComplete = false;
           continue;
+        }
+        if (record.status === "DONE") {
+          parsed.latestPlannerStep = Math.max(parsed.latestPlannerStep ?? -1, record.step_index);
         }
         if (
           record.status === "CANCELED" &&
@@ -703,6 +733,12 @@ export class AntigravitySessionUsageTracker {
     const result: TranscriptRequests = {
       steps: parsed.steps,
       toolCallSteps: parsed.toolCallSteps,
+      ...(parsed.latestCompactionStep !== undefined
+        ? { latestCompactionStep: parsed.latestCompactionStep }
+        : {}),
+      ...(parsed.latestPlannerStep !== undefined
+        ? { latestPlannerStep: parsed.latestPlannerStep }
+        : {}),
       complete:
         parsed.fileComplete &&
         [...parsed.steps.values()].every((request) => request !== null) &&

@@ -952,14 +952,10 @@
    status bar and floating menu button without overlapping the title at scrollTop 0. */
 .frame[data-phone]
   .centerCol:has(
-    :is(
-      [data-roles-page],
-      [data-schedules-page],
-      [data-session-import-page],
-      [data-plugin-panel],
-      [data-artifacts-library]:not(:has([data-artifacts-project-book]))
-    )
-  )::before {
+    :is([data-roles-page], [data-schedules-page], [data-session-import-page], [data-plugin-panel])
+  )::before,
+.frame[data-phone]
+  .centerCol:has([data-artifacts-library]):not(:has([data-artifacts-project-book]))::before {
   content: "";
   position: absolute;
   top: 0;

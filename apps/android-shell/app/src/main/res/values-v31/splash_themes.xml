@@ -10,4 +10,15 @@
     <style name="Theme.Codexhost.SplashMidnight">
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_otter_midnight</item>
     </style>
+
+    <!-- Keep the router invisible even when the system draws a splash for it. -->
+    <style name="Theme.Codexhost.LauncherWhite" parent="@android:style/Theme.NoDisplay">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_otter_white</item>
+    </style>
+    <style name="Theme.Codexhost.LauncherWave" parent="@android:style/Theme.NoDisplay">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_otter_wave</item>
+    </style>
+    <style name="Theme.Codexhost.LauncherMidnight" parent="@android:style/Theme.NoDisplay">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_otter_midnight</item>
+    </style>
 </resources>

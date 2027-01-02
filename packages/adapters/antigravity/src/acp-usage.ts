@@ -161,11 +161,15 @@ function usageMatches(actual: HostUsage, expected: HostUsage, exact: boolean): b
 interface ParsedTranscript {
   steps: Map<number, HostUsageRequest | null>;
   toolCallSteps: Set<number>;
+  latestCompactionStep?: number;
+  latestPlannerStep?: number;
   fileComplete: boolean;
 }
 interface TranscriptRequests {
   steps: Map<number, HostUsageRequest | null>;
   toolCallSteps: Set<number>;
+  latestCompactionStep?: number;
+  latestPlannerStep?: number;
   complete: boolean;
   metadata: Map<number, AntigravityRequestMetadata> | null;
 }
@@ -193,6 +197,7 @@ export class AntigravitySessionUsageTracker {
   #turnBase: HostUsage = requestUsage([]);
   #pending: PendingUsage | undefined;
   #acpContext: { used: number; size: number } | undefined;
+  #contextInvalidatedByCompaction = false;
   #activeModel: string | undefined;
   #latestObservedModel: { step: number; model: string } | undefined;
   readonly #nativeContextWindows = new Map<string, { step: number; tokens: number }>();
@@ -307,10 +312,19 @@ export class AntigravitySessionUsageTracker {
   }
 
   recordContextWindow(used: number, size: number): HostUsage | null {
+    if (!this.#turnActive && this.#contextInvalidatedByCompaction) {
+      return null;
+    }
     if (count(used) && count(size) && size > 0) {
       this.#acpContext = { used, size };
     }
     return this.currentUsage();
+  }
+
+  clearContextWindow(): boolean {
+    if (!this.#acpContext) return false;
+    this.#acpContext = undefined;
+    return true;
   }
 
   beginTurn(startedAtMs = Date.now(), turnId?: HostTurnId): void {
@@ -319,6 +333,7 @@ export class AntigravitySessionUsageTracker {
       ? addUsage(this.#pending.base, this.#pending.usage)
       : requestUsage([...this.#requests.values()]);
     this.#turnCollectionSteps.clear();
+    this.#contextInvalidatedByCompaction = false;
     this.#turnActive = true;
   }
 
@@ -372,6 +387,16 @@ export class AntigravitySessionUsageTracker {
   }> {
     const transcript = await this.#read(signal);
     const { requests } = this.#consume(transcript, true);
+    const hasUnfollowedCompaction =
+      transcript.latestCompactionStep !== undefined &&
+      (transcript.latestPlannerStep === undefined ||
+        transcript.latestPlannerStep < transcript.latestCompactionStep);
+    if (!this.#turnActive && hasUnfollowedCompaction) {
+      this.#acpContext = undefined;
+      this.#contextInvalidatedByCompaction = true;
+    } else if (!hasUnfollowedCompaction) {
+      this.#contextInvalidatedByCompaction = false;
+    }
     this.#reconcile();
     return { requests, complete: this.#historyComplete(), usage: this.currentUsage() };
   }
@@ -391,6 +416,14 @@ export class AntigravitySessionUsageTracker {
     usage: HostUsage | null;
   }> {
     const transcript = await this.#read(input.signal);
+    if (
+      this.#contextInvalidatedByCompaction &&
+      transcript.latestPlannerStep !== undefined &&
+      (transcript.latestCompactionStep === undefined ||
+        transcript.latestPlannerStep > transcript.latestCompactionStep)
+    ) {
+      this.#contextInvalidatedByCompaction = false;
+    }
     for (const step of transcript.steps.keys()) {
       if (!this.#consumed.has(step)) {
         this.#turnCollectionSteps.add(step);
@@ -632,10 +665,22 @@ export class AntigravitySessionUsageTracker {
           parsed.fileComplete = false;
           continue;
         }
+        if (record.type === "CHECKPOINT") {
+          if (record.status === "DONE" && count(record.step_index)) {
+            parsed.latestCompactionStep = Math.max(
+              parsed.latestCompactionStep ?? -1,
+              record.step_index,
+            );
+          }
+          continue;
+        }
         if (record.type !== "PLANNER_RESPONSE") continue;
         if (!count(record.step_index)) {
           parsed.fileComplete = false;
           continue;
+        }
+        if (record.status === "DONE") {
+          parsed.latestPlannerStep = Math.max(parsed.latestPlannerStep ?? -1, record.step_index);
         }
         if (
           record.status === "CANCELED" &&
@@ -703,6 +748,12 @@ export class AntigravitySessionUsageTracker {
     const result: TranscriptRequests = {
       steps: parsed.steps,
       toolCallSteps: parsed.toolCallSteps,
+      ...(parsed.latestCompactionStep !== undefined
+        ? { latestCompactionStep: parsed.latestCompactionStep }
+        : {}),
+      ...(parsed.latestPlannerStep !== undefined
+        ? { latestPlannerStep: parsed.latestPlannerStep }
+        : {}),
       complete:
         parsed.fileComplete &&
         [...parsed.steps.values()].every((request) => request !== null) &&

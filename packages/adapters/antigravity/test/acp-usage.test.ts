@@ -1706,4 +1706,77 @@ describe("Antigravity Session usage", () => {
       contextUsagePercent: 50,
     });
   });
+
+  it("drops stale resumed context usage when the latest transcript step is a completed compaction", async () => {
+    const compactedId = "session-compacted-tail";
+    const compactedFile = path.join(
+      home,
+      ".gemini/antigravity-cli/brain",
+      compactedId,
+      ".system_generated/logs/transcript.jsonl",
+    );
+    await mkdir(path.dirname(compactedFile), { recursive: true });
+    await writeFile(
+      compactedFile,
+      `${planner(1, { model: "gemini-4-neon-xhigh", input_tokens: 200, cache_read_tokens: 800, output_tokens: 50 })}\n` +
+        `${JSON.stringify({
+          type: "CHECKPOINT",
+          status: "DONE",
+          step_index: 3,
+          input_tokens: 200,
+          cache_read_tokens: 800,
+          output_tokens: 100,
+        })}\n`,
+    );
+    const compactedTracker = new AntigravitySessionUsageTracker({
+      nativeSessionId: compactedId,
+      homedir: home,
+    });
+    compactedTracker.recordContextWindow(346_954, 512_000);
+    const compactedReplay = await compactedTracker.replayHistoricalRequests();
+    expect(compactedReplay.usage).toMatchObject({
+      inputTokens: 1_000,
+      cachedInputTokens: 800,
+      outputTokens: 50,
+      totalTokens: 1_050,
+    });
+    expect(compactedReplay.usage?.contextUsedTokens).toBeUndefined();
+    expect(compactedReplay.usage?.contextWindowTokens).toBeUndefined();
+    expect(compactedReplay.usage?.contextUsagePercent).toBeUndefined();
+
+    // Late resume-time usage.context delivered after readSnapshot() replay must remain ignored until a new turn starts.
+    expect(compactedTracker.recordContextWindow(346_954, 512_000)).toBeNull();
+    expect(compactedTracker.currentUsage()?.contextUsedTokens).toBeUndefined();
+    compactedTracker.beginTurn();
+    expect(compactedTracker.recordContextWindow(20_000, 512_000)).toMatchObject({
+      contextUsedTokens: 20_000,
+      contextWindowTokens: 512_000,
+    });
+    compactedTracker.endTurn();
+
+    // A later DONE planner step restores context reporting on cold resume.
+    const followedId = "session-compacted-followed";
+    const followedFile = path.join(
+      home,
+      ".gemini/antigravity-cli/brain",
+      followedId,
+      ".system_generated/logs/transcript.jsonl",
+    );
+    await mkdir(path.dirname(followedFile), { recursive: true });
+    await writeFile(
+      followedFile,
+      `${planner(1, { model: "gemini-4-neon-xhigh" })}\n` +
+        `${JSON.stringify({ type: "CHECKPOINT", status: "DONE", step_index: 3 })}\n` +
+        `${planner(5, { model: "gemini-4-neon-xhigh" })}\n`,
+    );
+    const followedTracker = new AntigravitySessionUsageTracker({
+      nativeSessionId: followedId,
+      homedir: home,
+    });
+    followedTracker.recordContextWindow(20_000, 512_000);
+    expect((await followedTracker.replayHistoricalRequests()).usage).toMatchObject({
+      contextUsedTokens: 20_000,
+      contextWindowTokens: 512_000,
+    });
+  });
 });

@@ -177,6 +177,45 @@ export function nextRestoredUsageSnapshotAfterLiveUsage(
   return Object.keys(retained).length > 0 ? { ...current, values: retained } : null;
 }
 
+/** Drop pre-compaction context occupancy from a restored cold snapshot while keeping cumulative totals. */
+export function clearRestoredUsageSnapshotContext(
+  current: StoredUsageSnapshotV1 | null,
+): StoredUsageSnapshotV1 | null {
+  if (!current || !hasContextUsage(current.values)) return current;
+  const {
+    contextUsedTokens: _used,
+    contextWindowTokens: _window,
+    contextUsagePercent: _percent,
+    ...rest
+  } = current.values;
+  const parsed =
+    Object.keys(rest).length > 0 ? persistedThreadUsageValuesSchema.safeParse(rest) : null;
+  return parsed?.success ? { ...current, values: parsed.data } : null;
+}
+
+/** Clear stale cold-restored context occupancy after a succeeded compaction and schedule persistence. */
+export function clearRestoredContextAfterCompaction<
+  TThread extends {
+    readonly latestUsage: HostUsage | null;
+    readonly usageMeter: UsageMeter;
+    restoredUsageSnapshot: StoredUsageSnapshotV1 | null;
+    usageSnapshotCleared: boolean;
+  },
+>(thread: TThread, scheduleUsageSnapshotFlush: (thread: TThread) => void): boolean {
+  const next = clearRestoredUsageSnapshotContext(thread.restoredUsageSnapshot);
+  if (next === thread.restoredUsageSnapshot) return false;
+  thread.restoredUsageSnapshot = next;
+  if (
+    next === null &&
+    extractPersistedUsageValues(thread.latestUsage) === null &&
+    !thread.usageMeter.metered
+  ) {
+    thread.usageSnapshotCleared = true;
+  }
+  scheduleUsageSnapshotFlush(thread);
+  return true;
+}
+
 function omitUndefined<T extends Record<string, unknown>>(value: T): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }

@@ -137,6 +137,7 @@ import {
 } from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
 import { handleSkillsList } from "./skill-library-host.js";
+import { clearRestoredContextAfterCompaction } from "./external-thread-usage-snapshot.js";
 import {
   collectHostUsageNotificationTargets,
   createHostRollupInspector,
@@ -2462,9 +2463,16 @@ export class AppServerHost {
       hasRunningSubagents: (parentThreadId) => this.#hasRunningSubagents(parentThreadId),
       publishExternalQueue: (threadId) => this.#publishExternalQueue(threadId),
       startNextQueuedExternalTurn: (thread) => this.#startNextQueuedExternalTurn(thread),
-      onThreadCompacted: (thread) => {
+      onThreadCompacted: async (thread, outcomeStatus) => {
         this.#roleCompactions.mark(thread.id);
         this.#groups.threadCompacted(thread.id);
+        if (
+          outcomeStatus === "succeeded" &&
+          clearRestoredContextAfterCompaction(thread, (t) =>
+            this.#externalRuntime.scheduleUsageSnapshotFlush(t),
+          )
+        )
+          await this.#notifyThreadUsage(thread);
       },
       onFinalAgentMessage: (thread, turnId, itemId, text, wireItems) =>
         publishExternalMidTurnFinal(this.#groups, thread, turnId, itemId, text, wireItems),

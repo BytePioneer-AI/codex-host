@@ -239,6 +239,8 @@ export class NativeClientChannel {
   readonly #knownRuntimeStatus = new Map<string, string>();
   readonly #knownQueueEmpty = new Set<string>();
   readonly #items = new NativeClientItems();
+  // Native thread reads omit plans. Keep the latest notification for the loaded turn.
+  readonly #plans = new Map<string, NonNullable<ClientThreadSnapshot["turnPlan"]>>();
   readonly #progress = new NativeThreadProgress();
   readonly #voice = new NativeRealtimeVoice();
   readonly #voiceGate: NativeRealtimeVoiceGate;
@@ -330,6 +332,18 @@ export class NativeClientChannel {
     for (const listener of this.#settingsListeners) listener(value);
     const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     if (threadId) {
+      if (value.method === "turn/started" && isRecord(params.turn)) {
+        const turnId = stringValue(params.turn.id);
+        if (turnId && this.#plans.get(threadId)?.turnId !== turnId) {
+          this.#plans.set(threadId, { turnId, plan: [] });
+        }
+      } else if (value.method === "turn/plan/updated") {
+        const current = this.#plans.get(threadId);
+        const parsed = clientThreadSnapshotSchema.shape.turnPlan.safeParse(params);
+        if (parsed.success && parsed.data && (!current || current.turnId === parsed.data.turnId)) {
+          this.#plans.set(threadId, parsed.data);
+        }
+      }
       this.#voice.observe(threadId, value.method, params);
       if (value.method === "thread/deleted") {
         const related = this.#relatedChildren.get(threadId);
@@ -542,6 +556,7 @@ export class NativeClientChannel {
   }
 
   #clearLoadedThreadState(threadId: string): void {
+    this.#plans.delete(threadId);
     this.#collaborationModes.delete(threadId);
     this.#unconfirmedModes.delete(threadId);
     this.#resumedThreads.delete(threadId);
@@ -1780,7 +1795,10 @@ export class NativeClientChannel {
       const nativeInteractionError = this.#interactionErrors.get(threadId);
       const pendingMode = this.#unconfirmedModes.get(threadId);
       const publishRecoveredMode = modeRecovered && pendingMode === unconfirmed;
+      const turnPlan = this.#plans.get(threadId);
+      const latestId = activeTurnId ?? (isRecord(data[0]) ? data[0].id : undefined);
       const snapshot = clientThreadSnapshotSchema.parse({
+        ...(turnPlan?.plan.length && turnPlan.turnId === latestId ? { turnPlan } : {}),
         cursor,
         ...(activeTurnId ? { activeTurnId } : {}),
         thread: {
@@ -1934,6 +1952,7 @@ export class NativeClientChannel {
     this.#knownQueueEmpty.clear();
     for (const listener of this.#settingsListeners) listener(null);
     this.#items.clear();
+    this.#plans.clear();
     this.#progress.resetTransient();
     this.#deltaTracker.clear();
     if (this.#ownsAsyncQuestions) this.#asyncQuestions.clear();

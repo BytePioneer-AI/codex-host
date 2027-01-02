@@ -2223,3 +2223,31 @@ it.each([
     expect(calls[0]).toBe("thread/resume");
   },
 );
+
+it("projects native plan notifications only for the current turn and loaded thread", async () => {
+  const { channel } = firstHistoryChannel([
+    { result: { data: [{ ...openedTurn, status: "inProgress" }], nextCursor: null } },
+    { result: { data: [openedTurn], nextCursor: null } },
+  ]);
+  const read = async () => (await channel.snapshot(thread.id, {})).turnPlan;
+  const turnId = openedTurn.id;
+  const update = (status: string) => {
+    const plan = [{ step: "Build", status }];
+    channel.observeMessage({
+      method: "turn/plan/updated",
+      params: { threadId: thread.id, turnId, plan },
+    });
+    return { turnId, plan };
+  };
+  const live = update("inProgress");
+  expect(await read()).toEqual(live);
+  const done = update("completed");
+  update("invalid");
+  expect(await read()).toEqual(done);
+  channel.observeMessage({
+    method: "turn/started",
+    params: { threadId: thread.id, turn: { id: "next" } },
+  });
+  update("pending");
+  expect(await read()).toBeUndefined();
+});

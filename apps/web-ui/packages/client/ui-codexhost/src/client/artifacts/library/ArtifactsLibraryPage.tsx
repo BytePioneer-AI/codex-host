@@ -1167,7 +1167,7 @@ export function ArtifactsLibraryPage({
             artifactId={renderedStageId}
             initialMode={stageInitialMode}
             surface="main"
-            sessionsById={relevantSessionsById}
+            sessionsById={sessionsState.byId}
             onOpenOriginSession={onOpenSession}
             switcherItems={switcherItems}
             onSwitchArtifact={(nextId) => {
@@ -1205,7 +1205,7 @@ export function ArtifactsLibraryPage({
               artifactId={renderedNarrowViewerId}
               initialMode={stageInitialMode}
               surface="sheet"
-              sessionsById={relevantSessionsById}
+              sessionsById={sessionsState.byId}
               onOpenOriginSession={
                 onOpenSession !== undefined
                   ? (sessionId) => {

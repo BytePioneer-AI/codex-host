@@ -609,7 +609,8 @@ describe("native-header-chrome", () => {
       const card = document.createElement("div");
       card.setAttribute("role", "dialog");
       document.body.appendChild(card);
-      await settle();
+      await Promise.resolve();
+      await Promise.resolve();
       expect(pending).toBeUndefined();
       expect(fake.states).toHaveLength(stateCountBeforeCover + 1);
       expect(measureSpy).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -43,6 +44,8 @@ const WEB_VIEWPORT_WIDTH = 1280;
 const WEB_VIEWPORT_HEIGHT = 800;
 const DOC_VIEWPORT_WIDTH = 660;
 const COMPACT_WEB_THUMBNAIL_MAX_PX = 640;
+const COARSE_POINTER_MEDIA = "(pointer: coarse)";
+const COMPACT_VIEWPORT_MEDIA = `(max-width: ${String(COMPACT_WEB_THUMBNAIL_MAX_PX - 1)}px)`;
 
 export function shouldUseLightweightWebThumbnail(explicit?: boolean): boolean {
   if (explicit !== undefined) return explicit;
@@ -50,8 +53,63 @@ export function shouldUseLightweightWebThumbnail(explicit?: boolean): boolean {
   if (window.innerWidth > 0 && window.innerWidth < COMPACT_WEB_THUMBNAIL_MAX_PX) {
     return true;
   }
-  return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  return (
+    typeof window.matchMedia === "function" &&
+    (window.matchMedia(COARSE_POINTER_MEDIA).matches ||
+      window.matchMedia(COMPACT_VIEWPORT_MEDIA).matches)
+  );
 }
+
+const lightweightWebListeners = new Set<() => void>();
+let detachLightweightWebMedia: (() => void) | null = null;
+
+function notifyLightweightWebListeners(): void {
+  for (const listener of [...lightweightWebListeners]) {
+    listener();
+  }
+}
+
+function attachLightweightWebMedia(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const cleanups: Array<() => void> = [];
+  window.addEventListener("resize", notifyLightweightWebListeners);
+  cleanups.push(() => window.removeEventListener("resize", notifyLightweightWebListeners));
+
+  if (typeof window.matchMedia === "function") {
+    for (const query of [COARSE_POINTER_MEDIA, COMPACT_VIEWPORT_MEDIA]) {
+      const mql = window.matchMedia(query);
+      if (typeof mql?.addEventListener === "function") {
+        mql.addEventListener("change", notifyLightweightWebListeners);
+        cleanups.push(() => mql.removeEventListener("change", notifyLightweightWebListeners));
+      } else if (typeof mql?.addListener === "function") {
+        mql.addListener(notifyLightweightWebListeners);
+        cleanups.push(() => mql.removeListener(notifyLightweightWebListeners));
+      }
+    }
+  }
+  return () => {
+    for (const cleanup of cleanups) cleanup();
+  };
+}
+
+/** Shared viewport/pointer subscription so auto lightweight web mode tracks window resizes. */
+export function subscribeLightweightWebThumbnail(listener: () => void): () => void {
+  lightweightWebListeners.add(listener);
+  if (detachLightweightWebMedia === null) {
+    detachLightweightWebMedia = attachLightweightWebMedia();
+  }
+  return () => {
+    lightweightWebListeners.delete(listener);
+    if (lightweightWebListeners.size === 0 && detachLightweightWebMedia !== null) {
+      detachLightweightWebMedia();
+      detachLightweightWebMedia = null;
+    }
+  };
+}
+
+const noopSubscribe = (): (() => void) => () => {};
+const getAutoLightweightWebSnapshot = (): boolean => shouldUseLightweightWebThumbnail();
+const getServerLightweightWebSnapshot = (): boolean => false;
 
 const FALLBACK_MARKDOWN_LABELS: MarkdownLabels = {
   code: { copyLabel: "", copiedLabel: "" },
@@ -165,8 +223,14 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
   const [hasEnteredView, setHasEnteredView] = useState(false);
   const [boxWidth, setBoxWidth] = useState(320);
 
-  const useLightweightWeb =
-    kind === "web" && shouldUseLightweightWebThumbnail(lightweightWebPreview);
+  const autoLightweightWeb = useSyncExternalStore(
+    kind === "web" && lightweightWebPreview === undefined
+      ? subscribeLightweightWebThumbnail
+      : noopSubscribe,
+    getAutoLightweightWebSnapshot,
+    getServerLightweightWebSnapshot,
+  );
+  const useLightweightWeb = kind === "web" && (lightweightWebPreview ?? autoLightweightWeb);
 
   const immediatePayload = useMemo(
     () => resolveImmediatePayload(kind, entryPath),

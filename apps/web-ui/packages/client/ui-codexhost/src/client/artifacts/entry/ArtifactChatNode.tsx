@@ -97,7 +97,9 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   );
 
   useEffect(() => {
+    const release = artifactsStore.retainSummary(artifactId, hostId);
     artifactsStore.ensureSummary(artifactId, hostId);
+    return release;
   }, [artifactId, hostId]);
 
   const cached = artifactsStore.getCachedSummary(artifactId, hostId);

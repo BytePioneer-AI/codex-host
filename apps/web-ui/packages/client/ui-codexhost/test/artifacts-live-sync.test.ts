@@ -321,28 +321,37 @@ describe("ArtifactsStore.handleChangedEvent dedupe window", () => {
     expect(store.getSnapshot().reconnectRevision).toBe(2);
   });
 
-  it("refreshes only actively open artifacts on handleReconnect instead of storming cold cached summaries", async () => {
+  it("refreshes open and retained mounted summaries on handleReconnect while skipping cold cached summaries", async () => {
     const store = new ArtifactsStore();
+    const ARTIFACT_C = "art_01JXYZ1234567890ABCDEFGHJC";
+    const ARTIFACT_D = "art_01JXYZ1234567890ABCDEFGHJD";
     const summaryB: ArtifactSummary = {
       ...SAMPLE_SUMMARY,
       id: ARTIFACT_B,
-      title: "Cold Summary B",
+      title: "Open Sidebar Summary B",
     };
     const summaryC: ArtifactSummary = {
       ...SAMPLE_SUMMARY,
-      id: "art_01JXYZ1234567890ABCDEFGHJC",
-      title: "Cold Summary C",
+      id: ARTIFACT_C,
+      title: "Mounted Chat Card Summary C",
     };
-    store.recordSummaries([SAMPLE_SUMMARY, summaryB, summaryC]);
+    const summaryD: ArtifactSummary = {
+      ...SAMPLE_SUMMARY,
+      id: ARTIFACT_D,
+      title: "Cold Summary D",
+    };
+    store.recordSummaries([SAMPLE_SUMMARY, summaryB, summaryC, summaryD]);
 
     const requestedIds: string[] = [];
+    let servedVersion = 3;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
       const body = JSON.parse(String(init?.body)) as { payload: { args: { artifactId: string } } };
       requestedIds.push(body.payload.args.artifactId);
+      const nextVersion = servedVersion;
       return okRpcResponse({
-        artifact: { ...SAMPLE_SUMMARY, id: body.payload.args.artifactId, headVersion: 3 },
+        artifact: { ...SAMPLE_SUMMARY, id: body.payload.args.artifactId, headVersion: nextVersion },
         version: {
-          version: 3,
+          version: nextVersion,
           authorKind: "agent",
           authorId: null,
           note: null,
@@ -355,21 +364,51 @@ describe("ArtifactsStore.handleChangedEvent dedupe window", () => {
       });
     });
 
-    // With no active/open artifact, handleReconnect bumps revisions without issuing any getArtifact RPCs.
+    // With no active/open/retained artifact, handleReconnect bumps revisions without issuing any getArtifact RPCs.
     store.handleReconnect();
     expect(store.getSnapshot().revision).toBe(1);
     expect(store.getSnapshot().reconnectRevision).toBe(1);
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // With ARTIFACT_A open in library and ARTIFACT_B open in sidebar, only those two refresh; cold C is skipped.
+    // Open library artifact A, open sidebar artifact B, and retain mounted chat card C; cold D must stay skipped.
     store.selectLibraryArtifact(ARTIFACT_A);
     store.openArtifact({ artifactId: ARTIFACT_B });
+    const releaseC1 = store.retainSummary(ARTIFACT_C);
+    const releaseC2 = store.retainSummary(ARTIFACT_C);
     store.handleReconnect();
 
     expect(store.getSnapshot().revision).toBe(2);
     expect(store.getSnapshot().reconnectRevision).toBe(2);
-    await vi.waitFor(() => expect(requestedIds).toHaveLength(2));
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_A)?.summary?.headVersion).toBe(3);
+      expect(store.getCachedSummary(ARTIFACT_B)?.summary?.headVersion).toBe(3);
+      expect(store.getCachedSummary(ARTIFACT_C)?.summary?.headVersion).toBe(3);
+    });
+    expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B, ARTIFACT_C]));
+    expect(store.getCachedSummary(ARTIFACT_D)?.summary?.headVersion).toBe(2);
+
+    // Releasing only one of two mounted cards keeps C retained; releasing both stops refreshing C.
+    requestedIds.length = 0;
+    servedVersion = 4;
+    releaseC1();
+    store.handleReconnect();
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_A)?.summary?.headVersion).toBe(4);
+      expect(store.getCachedSummary(ARTIFACT_B)?.summary?.headVersion).toBe(4);
+      expect(store.getCachedSummary(ARTIFACT_C)?.summary?.headVersion).toBe(4);
+    });
+    expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B, ARTIFACT_C]));
+
+    requestedIds.length = 0;
+    servedVersion = 5;
+    releaseC2();
+    store.handleReconnect();
+    await vi.waitFor(() => {
+      expect(store.getCachedSummary(ARTIFACT_A)?.summary?.headVersion).toBe(5);
+      expect(store.getCachedSummary(ARTIFACT_B)?.summary?.headVersion).toBe(5);
+    });
     expect(new Set(requestedIds)).toEqual(new Set([ARTIFACT_A, ARTIFACT_B]));
+    expect(store.getCachedSummary(ARTIFACT_C)?.summary?.headVersion).toBe(4);
   });
 });
 

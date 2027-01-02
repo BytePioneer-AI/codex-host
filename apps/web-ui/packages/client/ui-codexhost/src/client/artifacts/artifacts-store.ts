@@ -134,6 +134,10 @@ export class ArtifactsStore {
   private snapshot: ArtifactsStoreSnapshot = INITIAL_SNAPSHOT;
   private listeners = new Set<() => void>();
   private resetListeners = new Set<() => void>();
+  private retainedSummaries = new Map<
+    string,
+    { readonly artifactId: string; readonly hostId?: string; count: number }
+  >();
   private presenter: ArtifactOpenPresenter | undefined;
   private openLibraryHandler: ((artifactId?: string) => void) | undefined;
   private openSettingsHandler: ((sectionId: string) => void) | undefined;
@@ -544,6 +548,32 @@ export class ArtifactsStore {
     }
   }
 
+  /** Mark a summary as actively displayed (e.g. a mounted chat card) so reconnect refreshes it. */
+  retainSummary(artifactId: string, hostId?: string): () => void {
+    const key = cacheKeyOf(artifactId, hostId);
+    const existing = this.retainedSummaries.get(key);
+    if (existing !== undefined) {
+      existing.count += 1;
+    } else {
+      this.retainedSummaries.set(key, {
+        artifactId,
+        ...(hostId !== undefined ? { hostId } : {}),
+        count: 1,
+      });
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.retainedSummaries.get(key);
+      if (current === undefined) return;
+      current.count -= 1;
+      if (current.count <= 0) {
+        this.retainedSummaries.delete(key);
+      }
+    };
+  }
+
   handleReconnect(): void {
     this.emit({
       ...this.snapshot,
@@ -563,10 +593,14 @@ export class ArtifactsStore {
     if (this.snapshot.librarySelectedId !== null) {
       refreshTarget(this.snapshot.librarySelectedId);
     }
+    for (const retained of this.retainedSummaries.values()) {
+      refreshTarget(retained.artifactId, retained.hostId);
+    }
   }
 
   reset(): void {
     this.inFlightSummaries.clear();
+    this.retainedSummaries.clear();
     for (const entry of this.recentChangedEvents.values()) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
     }

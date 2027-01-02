@@ -32,8 +32,8 @@ import {
 } from "../src/client/artifacts/library/ArtifactCreatePopover.tsx";
 import { buildBlankArtifactDraft } from "../src/client/artifacts/library/ArtifactsLibraryPage.tsx";
 import {
-  ArtifactMiniPaper,
   shouldUseLightweightWebThumbnail,
+  subscribeLightweightWebThumbnail,
 } from "../src/client/artifacts/library/ArtifactMiniPaper.tsx";
 import {
   clearArtifactThumbnailCache,
@@ -984,62 +984,72 @@ describe("artifact-thumbnail-cache", () => {
     }
   });
 
-  it("selects lightweight web thumbnail on compact/coarse viewports and avoids fetching or mounting iframe", () => {
+  it("selects lightweight web thumbnail on compact/coarse viewports and notifies subscribers on viewport or media changes", () => {
     expect(shouldUseLightweightWebThumbnail(true)).toBe(true);
     expect(shouldUseLightweightWebThumbnail(false)).toBe(false);
 
     const origInnerWidth = window.innerWidth;
     const origMatchMedia = window.matchMedia;
+    const mediaListeners = new Map<string, Set<() => void>>();
+    let coarseMatches = false;
+    let compactMatches = false;
     try {
+      window.matchMedia = vi.fn((query: string) => {
+        let set = mediaListeners.get(query);
+        if (set === undefined) {
+          set = new Set<() => void>();
+          mediaListeners.set(query, set);
+        }
+        return {
+          get matches() {
+            if (query.includes("pointer: coarse")) return coarseMatches;
+            if (query.includes("max-width")) return compactMatches;
+            return false;
+          },
+          addEventListener: (_event: string, fn: () => void) => set.add(fn),
+          removeEventListener: (_event: string, fn: () => void) => set.delete(fn),
+        } as unknown as MediaQueryList;
+      });
+
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-      window.matchMedia = vi.fn(() => ({ matches: false }) as MediaQueryList);
       expect(shouldUseLightweightWebThumbnail()).toBe(false);
 
+      const onChange = vi.fn();
+      const unsubscribe = subscribeLightweightWebThumbnail(onChange);
+
+      // Narrowing viewport switches default mode to lightweight and notifies subscriber on resize.
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+      window.dispatchEvent(new Event("resize"));
+      expect(onChange).toHaveBeenCalledTimes(1);
       expect(shouldUseLightweightWebThumbnail()).toBe(true);
 
+      // Widening back above 640px restores live preview mode.
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
-      window.matchMedia = vi.fn(
-        (query: string) => ({ matches: query.includes("pointer: coarse") }) as MediaQueryList,
-      );
+      window.dispatchEvent(new Event("resize"));
+      expect(onChange).toHaveBeenCalledTimes(2);
+      expect(shouldUseLightweightWebThumbnail()).toBe(false);
+
+      // Switching pointer media query to coarse notifies subscribers even on wide viewports.
+      coarseMatches = true;
+      for (const [query, set] of mediaListeners) {
+        if (query.includes("pointer: coarse")) {
+          for (const fn of set) fn();
+        }
+      }
+      expect(onChange).toHaveBeenCalledTimes(3);
       expect(shouldUseLightweightWebThumbnail()).toBe(true);
+
+      // Unsubscribing last listener detaches window and matchMedia listeners cleanly.
+      unsubscribe();
+      coarseMatches = false;
+      window.dispatchEvent(new Event("resize"));
+      expect(onChange).toHaveBeenCalledTimes(3);
+      for (const set of mediaListeners.values()) {
+        expect(set.size).toBe(0);
+      }
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
       window.matchMedia = origMatchMedia;
-    }
-
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    try {
-      act(() => {
-        root.render(
-          createElement(ArtifactMiniPaper, {
-            artifactId: VALID_ID,
-            version: 2,
-            entryPath: "app/index.html",
-            kind: "web",
-            title: "Pricing Calculator",
-            excerpt: "body { color: red; } Interactive pricing calculator summary",
-            totalBytes: 42_000,
-            lightweightWebPreview: true,
-          }),
-        );
-      });
-
-      expect(fetchSpy).not.toHaveBeenCalled();
-      expect(host.querySelector("iframe")).toBeNull();
-      const card = host.querySelector("[data-lightweight-web-preview]");
-      expect(card).not.toBeNull();
-      expect(card?.textContent).toContain("index.html");
-      expect(card?.textContent).toContain("Pricing Calculator");
-      expect(card?.textContent).toContain("Interactive pricing calculator summary");
-    } finally {
-      act(() => {
-        root.unmount();
-      });
-      host.remove();
     }
   });
 

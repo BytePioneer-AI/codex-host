@@ -9,6 +9,8 @@
 import { rubberBand } from "./gesture-physics.ts";
 import { computeSpringCurve, prefersReducedMotion } from "./gesture-spring.ts";
 import {
+  LIGHTBOX_DESKTOP_DBLCLICK_ZOOM,
+  LIGHTBOX_DBLCLICK_ZOOM,
   LIGHTBOX_MAX_ZOOM,
   LIGHTBOX_MIN_ZOOM,
   LIGHTBOX_ZOOM_SNAP,
@@ -44,6 +46,7 @@ const TOUCH_DRAG_THRESHOLD_PX = 8;
 const DOUBLE_TAP_WINDOW_MS = 280;
 const DOUBLE_TAP_DISTANCE_PX = 30;
 const VELOCITY_WINDOW_MS = 90;
+const REDUCED_MOTION_FADE_MS = 120;
 
 interface TouchSample {
   readonly x: number;
@@ -111,6 +114,9 @@ export function bindLightboxGestures({
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let animGen = 0;
   let closingViaSwipe = false;
+  /** Direction already committed; navigation must run even if the exit animation is cancelled. */
+  let committedGalleryDirection: -1 | 1 | null = null;
+  let unbindingGestures = false;
 
   let touchMode: TouchMode = "idle";
   let touchStartX = 0;
@@ -244,6 +250,7 @@ export function bindLightboxGestures({
       maskAnim = null;
     }
     frame.style.removeProperty("opacity");
+    flushCommittedGalleryNavigation();
   };
 
   const applyImmediate = (
@@ -272,6 +279,16 @@ export function bindLightboxGestures({
       setZoomed(scale > LIGHTBOX_ZOOM_SNAP);
     }
     frame.dispatchEvent(new Event("lightboxtransform"));
+  };
+
+  const flushCommittedGalleryNavigation = (): void => {
+    const direction = committedGalleryDirection;
+    if (direction === null) return;
+    committedGalleryDirection = null;
+    if (unbindingGestures) return;
+    frame.style.removeProperty("opacity");
+    applyImmediate(1, 0, 0);
+    onNavigate?.(direction);
   };
 
   const clampAndDraw = (): void => {
@@ -420,7 +437,6 @@ export function bindLightboxGestures({
   const commitVerticalDismiss = (dy: number, vy: number): void => {
     closingViaSwipe = true;
     view.style.pointerEvents = "none";
-    view.setAttribute("data-swipe-dismissed", "true");
     const reduced = prefersReducedMotion();
     const currentMaskOpacity = mask !== null ? Number.parseFloat(mask.style.opacity || "1") : 1;
     const direction = Math.sign(dy || vy || 1);
@@ -433,6 +449,7 @@ export function bindLightboxGestures({
     if (reduced || typeof frame.animate !== "function") {
       frame.style.opacity = "0";
       if (mask !== null) mask.style.opacity = "0";
+      view.setAttribute("data-swipe-dismissed", "true");
       onSwipeDismiss?.();
       return;
     }
@@ -451,6 +468,7 @@ export function bindLightboxGestures({
       clearSettleTimer();
       frameAnim = null;
       maskAnim = null;
+      view.setAttribute("data-swipe-dismissed", "true");
       onSwipeDismiss?.();
     };
 
@@ -477,33 +495,47 @@ export function bindLightboxGestures({
 
   const commitGallerySwipe = (direction: -1 | 1, vx: number): void => {
     const reduced = prefersReducedMotion();
-    const targetX = -direction * (Math.max(viewWidth, 320) + 32);
-    const fromTransform = formatTransform(1, x, 0);
-    const toTransform = formatTransform(1, targetX, 0);
-
+    const canAnimate = typeof frame.animate === "function";
     stopAnimations(false);
-    if (reduced || typeof frame.animate !== "function") {
+    if (!canAnimate) {
       applyImmediate(1, 0, 0);
       onNavigate?.(direction);
       return;
     }
 
-    const duration = Math.round(
-      Math.max(120, Math.min(200, 190 - Math.min(1, Math.abs(vx) / 2.2) * 70)),
-    );
-    const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+    committedGalleryDirection = direction;
     const gen = ++animGen;
-    frame.style.transform = toTransform;
-    frame.style.opacity = "0";
-
     const finish = (): void => {
       if (gen !== animGen) return;
       clearSettleTimer();
       frameAnim = null;
-      frame.style.removeProperty("opacity");
-      applyImmediate(1, 0, 0);
-      onNavigate?.(direction);
+      flushCommittedGalleryNavigation();
     };
+
+    if (reduced) {
+      frame.style.opacity = "0";
+      try {
+        frameAnim = frame.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: REDUCED_MOTION_FADE_MS,
+          easing: "ease-out",
+        });
+        frameAnim.onfinish = finish;
+        settleTimer = setTimeout(finish, REDUCED_MOTION_FADE_MS + 90);
+      } catch {
+        finish();
+      }
+      return;
+    }
+
+    const targetX = -direction * (Math.max(viewWidth, 320) + 32);
+    const fromTransform = formatTransform(1, x, 0);
+    const toTransform = formatTransform(1, targetX, 0);
+    const duration = Math.round(
+      Math.max(120, Math.min(200, 190 - Math.min(1, Math.abs(vx) / 2.2) * 70)),
+    );
+    const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+    frame.style.transform = toTransform;
+    frame.style.opacity = "0";
 
     try {
       frameAnim = frame.animate(
@@ -520,7 +552,11 @@ export function bindLightboxGestures({
     }
   };
 
-  const runDoubleTapAt = (clientX: number, clientY: number): void => {
+  const runDoubleTapAt = (
+    clientX: number,
+    clientY: number,
+    zoomTarget = LIGHTBOX_DBLCLICK_ZOOM,
+  ): void => {
     measureBounds();
     if (imgWidth <= 0 || imgHeight <= 0) return;
     const anchorX = clientX - imgCenterClientX;
@@ -533,7 +569,7 @@ export function bindLightboxGestures({
       viewHeight,
       imgWidth,
       imgHeight,
-      undefined,
+      zoomTarget,
       restCenterX,
       restCenterY,
     );
@@ -572,8 +608,15 @@ export function bindLightboxGestures({
     if (event.touches.length > 2) return;
 
     // Interrupt any running WAAPI coast/spring/zoom from its exact live on-screen position.
-    if (frameAnim !== null || maskAnim !== null) {
+    // A committed gallery swipe navigates once here; do not start a gesture on the outgoing image.
+    if (frameAnim !== null || maskAnim !== null || committedGalleryDirection !== null) {
+      const interruptedGallery = committedGalleryDirection !== null;
       stopAnimations(true);
+      if (interruptedGallery) {
+        if (event.cancelable) event.preventDefault();
+        onSuppressMaskMouse?.(performance.now() + 450);
+        return;
+      }
       applyImmediate(scale, x, y, true);
     }
 
@@ -690,6 +733,42 @@ export function bindLightboxGestures({
     }
   };
 
+  const settlePendingRelease = (): void => {
+    const zoomedNow = scale > LIGHTBOX_ZOOM_SNAP;
+    if (!zoomedNow) {
+      const maskOpacity = mask !== null ? Number.parseFloat(mask.style.opacity || "1") : 1;
+      const maskDimmed = mask !== null && mask.style.opacity !== "" && maskOpacity < 0.999;
+      const atRest =
+        Math.abs(x) < 0.5 &&
+        Math.abs(y) < 0.5 &&
+        Math.abs(scale - 1) <= 0.001 &&
+        !maskDimmed &&
+        !dismissing &&
+        frame.style.transform === "";
+      if (atRest) return;
+      setDismissing(false);
+      animateToTransform(
+        { scale: 1, x: 0, y: 0 },
+        {
+          omegaN: 20,
+          zeta: 0.9,
+          maskFromOpacity: Number.isFinite(maskOpacity) ? maskOpacity : 1,
+          maskToOpacity: 1,
+        },
+      );
+      return;
+    }
+
+    const clamped = clampPanOffset(x, y, panBoundsFor(scale));
+    const needsClamp = Math.abs(clamped.x - x) >= 0.01 || Math.abs(clamped.y - y) >= 0.01;
+    const maskOpacity = mask !== null ? Number.parseFloat(mask.style.opacity || "1") : 1;
+    const maskDimmed = mask !== null && mask.style.opacity !== "" && maskOpacity < 0.999;
+    if (!needsClamp && !maskDimmed && !dismissing) return;
+    setDismissing(false);
+    if (maskDimmed && mask !== null) mask.style.removeProperty("opacity");
+    if (needsClamp) animateToTransform({ scale, x: clamped.x, y: clamped.y });
+  };
+
   const onTouchEndOrCancel = (event: TouchEvent): void => {
     if (closingViaSwipe) return;
 
@@ -774,23 +853,32 @@ export function bindLightboxGestures({
       return;
     }
 
-    if (endedMode === "pending" && event.type === "touchend") {
-      const elapsed = event.timeStamp - touchStartTime;
-      if (touchStartOnFrame && elapsed <= 260) {
-        const now = event.timeStamp;
-        if (
-          lastTap !== null &&
-          now - lastTap.time <= DOUBLE_TAP_WINDOW_MS &&
-          Math.hypot(touchStartX - lastTap.x, touchStartY - lastTap.y) <= DOUBLE_TAP_DISTANCE_PX
-        ) {
-          lastTap = null;
-          if (event.cancelable) event.preventDefault();
-          onSuppressMaskMouse?.(performance.now() + 450);
-          runDoubleTapAt(touchStartX, touchStartY);
-        } else {
-          lastTap = { time: now, x: touchStartX, y: touchStartY };
+    if (endedMode === "pending") {
+      if (committedGalleryDirection !== null) {
+        stopAnimations(false);
+        return;
+      }
+      let zoomedFromDoubleTap = false;
+      if (event.type === "touchend") {
+        const elapsed = event.timeStamp - touchStartTime;
+        if (touchStartOnFrame && elapsed <= 260) {
+          const now = event.timeStamp;
+          if (
+            lastTap !== null &&
+            now - lastTap.time <= DOUBLE_TAP_WINDOW_MS &&
+            Math.hypot(touchStartX - lastTap.x, touchStartY - lastTap.y) <= DOUBLE_TAP_DISTANCE_PX
+          ) {
+            lastTap = null;
+            zoomedFromDoubleTap = true;
+            if (event.cancelable) event.preventDefault();
+            onSuppressMaskMouse?.(performance.now() + 450);
+            runDoubleTapAt(touchStartX, touchStartY);
+          } else {
+            lastTap = { time: now, x: touchStartX, y: touchStartY };
+          }
         }
       }
+      if (!zoomedFromDoubleTap) settlePendingRelease();
     }
   };
 
@@ -800,7 +888,9 @@ export function bindLightboxGestures({
     if (isInteractiveControl(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
+    const interruptedGallery = committedGalleryDirection !== null;
     stopAnimations(true);
+    if (interruptedGallery) return;
     measureBounds();
     if (imgWidth <= 0 || imgHeight <= 0) return;
 
@@ -902,27 +992,39 @@ export function bindLightboxGestures({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    runDoubleTapAt(event.clientX, event.clientY);
+    runDoubleTapAt(event.clientX, event.clientY, LIGHTBOX_DESKTOP_DBLCLICK_ZOOM);
   };
 
-  // Subtle horizontal slide-in when arriving from a touch gallery swipe.
-  if (enterDirection !== 0 && !prefersReducedMotion() && typeof frame.animate === "function") {
-    const startOffset = enterDirection * 56;
-    const { duration, easing } = computeSpringCurve(startOffset, 0, {
-      omegaN: 22,
-      zeta: 0.98,
-      minSec: 0.18,
-      maxSec: 0.28,
-    });
+  // Slide in after a touch gallery swipe. Reduced motion fades opacity only.
+  if (enterDirection !== 0 && typeof frame.animate === "function") {
+    const reduced = prefersReducedMotion();
     const gen = ++animGen;
     try {
-      frameAnim = frame.animate(
-        [
-          { transform: `translate3d(${startOffset}px, 0, 0)`, opacity: 0.4 },
-          { transform: "translate3d(0px, 0, 0)", opacity: 1 },
-        ],
-        { duration, easing },
-      );
+      let duration: number;
+      if (reduced) {
+        duration = REDUCED_MOTION_FADE_MS;
+        frameAnim = frame.animate([{ opacity: 0 }, { opacity: 1 }], {
+          duration,
+          easing: "ease-out",
+          fill: "backwards",
+        });
+      } else {
+        const startOffset = enterDirection * 56;
+        const curve = computeSpringCurve(startOffset, 0, {
+          omegaN: 22,
+          zeta: 0.98,
+          minSec: 0.18,
+          maxSec: 0.28,
+        });
+        duration = curve.duration;
+        frameAnim = frame.animate(
+          [
+            { transform: `translate3d(${startOffset}px, 0, 0)`, opacity: 0.4 },
+            { transform: "translate3d(0px, 0, 0)", opacity: 1 },
+          ],
+          { duration, easing: curve.easing },
+        );
+      }
       const finishEnter = (): void => {
         if (gen !== animGen) return;
         clearSettleTimer();
@@ -960,6 +1062,7 @@ export function bindLightboxGestures({
   window.addEventListener("blur", onWindowBlur);
 
   return () => {
+    unbindingGestures = true;
     resize?.disconnect();
     stopAnimations(false);
     endMouseDrag();

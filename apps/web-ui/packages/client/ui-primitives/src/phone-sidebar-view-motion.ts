@@ -119,6 +119,8 @@ export function createSidebarViewMotion({
     startY: number;
     baseX: number;
     claimed: boolean;
+    /** True when this touch stopped an in-flight enter or spring-back. */
+    interruptedTransition: boolean;
     underlay: HTMLElement | null;
     samples: { x: number; time: number }[];
   } | null = null;
@@ -362,7 +364,10 @@ export function createSidebarViewMotion({
     if (active === null) return;
     gesture = null;
     detachTouchListeners();
-    if (active.claimed && !exiting) springBackToSettled(currentX, 0);
+    if (exiting) return;
+    // An unclaimed touch that stopped a transition still has to spring back.
+    // A tap that interrupted nothing keeps the previous no-op behavior.
+    if (active.claimed || active.interruptedTransition) springBackToSettled(currentX, 0);
   };
 
   const onTouchMove = (event: TouchEvent): void => {
@@ -415,7 +420,11 @@ export function createSidebarViewMotion({
     gesture = null;
 
     if (!active.claimed) {
-      if (activeAnims.length === 0 && currentX > 0.5) springBackToSettled(currentX, 0);
+      if (active.interruptedTransition) {
+        if (!exiting) springBackToSettled(currentX, 0);
+      } else if (activeAnims.length === 0 && currentX > 0.5) {
+        springBackToSettled(currentX, 0);
+      }
       return;
     }
 
@@ -458,7 +467,9 @@ export function createSidebarViewMotion({
     clearRecoveryTimer();
     measureWidth();
     let baseX = 0;
+    let interruptedTransition = false;
     if (activeAnims.length > 0) {
+      interruptedTransition = true;
       stopAnimations(true);
       baseX = Math.max(0, currentX);
       paintDrag(baseX, activeUnderlay ?? resolveSidebarUnderlay(target, layer));
@@ -470,6 +481,7 @@ export function createSidebarViewMotion({
       startY: touch.clientY,
       baseX,
       claimed: false,
+      interruptedTransition,
       underlay: resolveSidebarUnderlay(target, layer),
       samples: [{ x: baseX, time: event.timeStamp }],
     };

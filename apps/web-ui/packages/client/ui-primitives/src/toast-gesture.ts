@@ -12,6 +12,7 @@ const DRAG_THRESHOLD_PX = 5;
 const VELOCITY_WINDOW_MS = 90;
 const DISMISS_DECELERATION_RATE = 0.99;
 const DOWN_RUBBER_BAND_DIM = 72;
+const REDUCED_MOTION_FADE_MS = 120;
 
 /** Compute visual vertical offset and opacity for a raw touch `dy` on a toast. */
 export function computeToastDragVisuals(
@@ -164,9 +165,31 @@ export function bindToastTouchGestures(
     const endY = -(toastTop + toastHeight + 24);
     stopAnim(false);
 
-    if (prefersReducedMotion() || typeof element.animate !== "function") {
+    if (typeof element.animate !== "function") {
       element.style.opacity = "0";
       callbacks.onDismiss();
+      return;
+    }
+
+    if (prefersReducedMotion()) {
+      const gen = ++animGen;
+      element.style.opacity = "0";
+      const finish = (): void => {
+        if (gen !== animGen) return;
+        clearSettleTimer();
+        anim = null;
+        callbacks.onDismiss();
+      };
+      try {
+        anim = element.animate([{ opacity: fromOpacity }, { opacity: 0 }], {
+          duration: REDUCED_MOTION_FADE_MS,
+          easing: "ease-out",
+        });
+        anim.onfinish = finish;
+        settleTimer = setTimeout(finish, REDUCED_MOTION_FADE_MS + 90);
+      } catch {
+        finish();
+      }
       return;
     }
 

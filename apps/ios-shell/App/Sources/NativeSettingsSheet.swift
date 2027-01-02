@@ -26,6 +26,11 @@ final class NativeSettingsSession: ObservableObject {
 
     weak var controller: SessionWebViewController?
 
+    /// Runs after `didDismiss()` passes its `isPresented` guard, including a close that
+    /// happens before the sheet appears (SwiftUI does not call `onDismiss` in that case).
+    /// Invoked after a queued presentation is applied, so `isPresented` reflects it.
+    var onDidDismiss: (() -> Void)?
+
     /// Web presentation the sheet shows, and the one whose sheet is closing or closed: refreshes
     /// of a closed presentation are dropped rather than reopening the sheet.
     private(set) var presentation: String?
@@ -86,6 +91,7 @@ final class NativeSettingsSession: ObservableObject {
             pendingRequest = nil
             present(pending)
         }
+        onDidDismiss?()
     }
 }
 

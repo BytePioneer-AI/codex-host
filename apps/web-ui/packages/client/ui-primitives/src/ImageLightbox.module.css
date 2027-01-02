@@ -84,7 +84,8 @@
   inset: 0;
   background: var(--dsw-alias-bg-mask-photo);
   backdrop-filter: var(--dsw-mask-blur);
-  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  /* `backwards` only: `both` would keep opacity at 1 and override a dismiss drag. */
+  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
 .backdrop[data-leaving="true"] .mask {

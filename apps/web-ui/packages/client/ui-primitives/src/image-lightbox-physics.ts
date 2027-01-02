@@ -10,7 +10,10 @@ import { projectMomentum, rubberBand, rubberBandClamp } from "./gesture-physics.
 export const LIGHTBOX_MIN_ZOOM = 1;
 export const LIGHTBOX_MAX_ZOOM = 8;
 export const LIGHTBOX_ZOOM_SNAP = 1.001;
+/** Touch double-tap zoom factor. Desktop double-click uses {@link LIGHTBOX_DESKTOP_DBLCLICK_ZOOM}. */
 export const LIGHTBOX_DBLCLICK_ZOOM = 2.5;
+/** Desktop mouse double-click zoom factor. */
+export const LIGHTBOX_DESKTOP_DBLCLICK_ZOOM = 2;
 export const LIGHTBOX_DBLCLICK_EPS = 1.01;
 
 const PINCH_UNDER_BAND = 0.55;

@@ -74,6 +74,12 @@
 - **远程主机版本检测与分层一键升级**：`codexhost/remote-peers/list` 附带缓存的最新正式发布版本 `latestVersion`（复用本机 `codexhost/update/check` 与带 ETag 的 GitHub Releases 查询，同步等待有界、异步解析完成后通过 `codexhost/remote-peers/changed` 通知前端刷新）及每个 Peer 的 `version`、`supportsSelfUpdate` 与实时 `upgrade` 进度；严格 SemVer 比较仅对已连接且落后的正式版本主机提示更新，忽略 `0.0.0`、`-dev`/`-local` 或非 SemVer 版本。`codexhost/remote-peers/upgrade` 按三条路径分层执行：路径 A 调用对端 `POST/GET /api/peer/v1/update` 并跨重启容忍断连直至重连后确认版本升级；路径 B 对返回 `404` 的旧版 SSH 主机通过托管 SSH 通道安装 `@codexhost/cli@latest` 并执行 `codexhost web --background` 重启，重连后核验实际运行版本；路径 C 对返回 `404` 的旧版非 SSH 主机返回结构化 `unsupported-legacy` 指引与可复制的官方升级命令。
 - **SSRF 防护与用户代理遵循**：默认拒绝回连本机回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）、未指定地址（`0.0.0.0/8`、`::`）以及常见链路本地 / 云元数据地址（`169.254.0.0/16`、`fe80::/10`、`metadata.google.internal`、`metadata.goog`、`fd00:ec2::254`）；仅在显式配置 `CODEXHOST_ALLOW_LOOPBACK_PEERS=1`（本地双节点开发/测试）或针对 `SshTunnel` 当前存活的托管回环端口（精准白名单，不全局放开 loopback）时放行回环地址。在通过上述主机与解析策略校验后，Hub 发往远端 Peer 的所有出站请求（含 `manifest` 周期探测、实时事件流、RPC、附件与工作区文件转发）统一遵循用户的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 及系统代理配置（支持 `NO_PROXY` 中的 CIDR 网段规则如 `192.168.0.0/16`、`10.0.0.0/8`，并对回环、`*.local` 与 Tailscale `100.64.0.0/10` 地址保持直连；无协议前缀的 `host:port` 默认按 HTTP 代理处理（HTTP Peer 走代理转发，HTTPS Peer 走 CONNECT 隧道），配置了无效或不支持协议的代理 URL 时 fail-closed 拒绝而不静默直连，仅在本机 DNS 解析失败且已配置有效代理时交由代理侧解析；`NODE_USE_ENV_PROXY=0` 可显式关闭环境变量代理）。
 
+### Relay v2 的局域网直连
+
+双方升级到支持直连的版本后，在目标主机开启局域网访问。连接方在本机管理界面编辑已配对的 Relay v2 主机，开启「优先局域网」并保存。此设置按主机、按方向生效，默认关闭。首次发现地址需要先连上中继。仅尝试对端公布的同子网私有 IPv4 地址，核验主机签名和加密通道中的节点身份后，才让新请求使用直连。
+
+编辑页显示新连接使用的线路。文件、事件、终端和端口转发等已有流沿原线路持续到结束或重连。配对、账号管理和主机更新仍经中继。直连断开后，新请求可走中继，后台限频重试直连。两条线路都不可用时显示离线。关闭偏好会中断直连流。已发出的操作若失去响应，结果可能未知，请核对后再决定是否重试。SSH、Relay v1 和手动地址连接保持原有行为。
+
 ### 自研 SSH 传输（`transportKind: "ssh"`）
 
 除 HTTPS / HTTP 直连外，Peer Hub 支持直接通过本机 OpenSSH 隧道连接运行 `codexhost` 的远端主机，无需暴露远端公网端口，也无需依赖 Codex Desktop 的 SSH 连接；底层复用全部 `remote-peer:<peerId>` 业务链路（会话、实时流、工作区文件、附件、跨机委派与监听）：

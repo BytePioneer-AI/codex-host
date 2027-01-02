@@ -752,12 +752,11 @@ export function RemotePeersPanel({
     }
   };
 
-  const enabledPeers = view.kind === "ready" ? view.peers.filter((peer) => peer.enabled) : [];
-  const hasEnabledPeers = enabledPeers.length > 0;
+  const peers = view.kind === "ready" ? view.peers : [];
+  const enabledPeers = peers.filter((peer) => peer.enabled);
   const hasMutualTopology = enabledPeers.some(
     (peer) => peer.pairedBack === true || (peer.linkedPeerIds?.length ?? 0) > 0,
   );
-  const showTopologyDirectly = enabledPeers.length >= 2 || hasMutualTopology;
 
   return (
     <div className={css.panel} data-remote-peers-panel>
@@ -784,7 +783,7 @@ export function RemotePeersPanel({
               )}
             </button>
           </Tooltip>
-          {hasEnabledPeers && (
+          {enabledPeers.length > 0 && (
             <Button
               variant="outline"
               className={css.inlineAction}
@@ -1368,8 +1367,8 @@ export function RemotePeersPanel({
       )}
 
       {view.kind === "ready" &&
-        hasEnabledPeers &&
-        (showTopologyDirectly ? (
+        enabledPeers.length > 0 &&
+        (enabledPeers.length >= 2 || hasMutualTopology ? (
           <RemotePeersTopology
             peers={view.peers}
             {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
@@ -1494,7 +1493,7 @@ export function RemotePeersPanel({
       )}
       {editingPeer !== null && (
         <EditPeerModal
-          peer={editingPeer}
+          peer={peers.find((p) => p.peerId === editingPeer.peerId) ?? editingPeer}
           localWeb={localWeb}
           eventSource={selfEventSource}
           t={t}

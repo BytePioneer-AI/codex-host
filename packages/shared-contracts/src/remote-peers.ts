@@ -263,6 +263,15 @@ export const remotePeerSummarySchema = z.object({
   encrypted: z.boolean(),
   enabled: z.boolean(),
   extensionNotifications: z.boolean().optional(),
+  preferLan: z.boolean().optional(),
+  route: z
+    .object({
+      current: z.enum(["relay", "lan", "offline"]),
+      oldRelayStreams: z.boolean(),
+      lanBytes: z.number().int().nonnegative(),
+      relayBytes: z.number().int().nonnegative(),
+    })
+    .optional(),
   state: remotePeerStateSchema,
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
@@ -547,6 +556,7 @@ export type RemotePeerBindAccountResult = z.infer<typeof remotePeerBindAccountRe
 export const remotePeerUpdateParamsSchema = z.object({
   peerId: remotePeerIdSchema,
   extensionNotifications: z.boolean().optional(),
+  preferLan: z.boolean().optional(),
   name: z.string().trim().min(1).max(120).optional(),
   color: remotePeerColorSchema.nullable().optional(),
   connectionUrl: z.string().min(1).max(4096).optional(),
@@ -665,6 +675,7 @@ export const remotePeerCapabilitiesSchema = z.object({
   sidebarBrowser: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
   relayV2: z.literal(1).optional(),
+  lanDirect: z.literal(1).optional(),
   sshAccountBinding: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;

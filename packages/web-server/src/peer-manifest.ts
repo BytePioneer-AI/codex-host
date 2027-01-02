@@ -87,6 +87,7 @@ export interface PeerEndpointOptions {
   projectlessWorkspaces?: boolean;
   portForward?: boolean;
   sidebarBrowser?: boolean;
+  lanDirect?: boolean;
   relayV2?: boolean;
   nodeId?: string | undefined;
   /** Effective local computer display name (falls back to OS hostname when unset). */
@@ -112,6 +113,7 @@ export async function peerEndpoint(
       (options?.relayV2 !== false &&
         (options?.getShareOrigins !== undefined || options?.peerPairing === true));
     const capabilities: c.RemotePeerCapabilities = {
+      ...(options?.lanDirect ? { lanDirect: 1 } : {}),
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),

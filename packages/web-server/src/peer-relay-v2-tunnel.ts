@@ -10,7 +10,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocket, WebSocketServer, type ClientOptions, type RawData } from "ws";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   completeClientHandshake,
   createClientHello,
@@ -32,7 +32,6 @@ import {
   MUX_WS_BINARY,
   MUX_WS_BINARY_PART,
   MUX_WS_CLOSE,
-  MUX_WS_MAX_MESSAGE_BYTES,
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
@@ -51,11 +50,7 @@ import {
   truncateWsCloseReason,
   type MuxFrame,
 } from "./remote-relay-v2/crypto.ts";
-import {
-  encodeWsMuxFrames,
-  splitMuxChunks,
-  WsFragmentAssembler,
-} from "./remote-relay-v2/ws-fragments.ts";
+import { encodeWsMuxFrames, splitMuxChunks } from "./remote-relay-v2/ws-fragments.ts";
 import {
   buildRelayV2WsUrl,
   createRelayV2WsOptions,
@@ -69,6 +64,7 @@ import {
   createDelayedFallbackPrefetch,
   DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS,
   DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS,
+  isBusinessInboundMuxFrame,
   isSendableWsCloseCode,
   isTransientRelayDialError,
   rawDataToBuffer,
@@ -84,7 +80,6 @@ import {
   parsePeerUrl,
   PeerHostPolicyError,
   resolveAndValidatePeerHost,
-  type PeerDnsLookup,
 } from "./peer-host-store.ts";
 import { RpcError } from "./transport.ts";
 
@@ -98,7 +93,6 @@ const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const RESUME_FIRST_RECONNECT_DELAY_MS = 50;
 const RESUME_MAX_RECONNECT_DELAY_MS = 2_000;
 const MAX_RECONNECT_DELAY_MS = 10_000;
-const MAX_PENDING_WS_FRAMES = 64;
 const MUX_ACK_BATCH_FRAMES = 16;
 const MUX_ACK_BATCH_BYTES = 64 * 1024;
 const MUX_ACK_COALESCE_MS = 250;
@@ -109,38 +103,11 @@ interface PendingHttpStream {
   finished: boolean;
 }
 
-interface PendingWsStream {
-  ws: WebSocket;
-  opened: boolean;
-  closed: boolean;
-  pending: Array<{ kind: "text"; text: string } | { kind: "binary"; data: Buffer }>;
-  rxAssembler: WsFragmentAssembler;
-}
-
-export interface PeerRelayV2TunnelOptions {
-  readonly relayUrl: string;
-  readonly hostId: string;
-  readonly token: string;
-  readonly pin?: string | undefined;
-  readonly allowLoopback?: boolean | undefined;
-  readonly dnsLookup?: PeerDnsLookup | undefined;
-  readonly handshakeTimeoutMs?: number | undefined;
-  readonly failoverBudgetMs?: number | undefined;
-  readonly resolveFallbackRelayUrls?:
-    ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined;
-  readonly onRelayUrlChanged?: ((nextRelayUrl: string) => void) | undefined;
-  readonly onConnectionStateChanged?: ((connected: boolean) => void) | undefined;
-  readonly resumeGraceMs?: number | undefined;
-  readonly replayRingMaxBytes?: number | undefined;
-  readonly keepaliveIntervalMs?: number | undefined;
-  readonly keepaliveTimeoutMs?: number | undefined;
-  readonly transport?: RelayV2TransportMode | undefined;
-  readonly localHttpConnectTimeoutMs?: number | undefined;
-  readonly primaryRetryDelayMs?: number | undefined;
-  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-  readonly wsFactory?: ((url: string, options: ClientOptions) => WebSocket) | undefined;
-}
-
+export type { PeerRelayV2TunnelOptions } from "./peer-relay-v2-dial.ts";
+import type { PeerRelayV2TunnelOptions } from "./peer-relay-v2-dial.ts";
+import { attachLocalWs, type PendingWsStream } from "./peer-relay-v2-local-ws.ts";
+import { isLanPeerPath } from "./remote-relay-v2/bridge.ts";
+import { PeerLanRoute } from "./peer-lan.ts";
 export class PeerRelayV2Tunnel {
   private localServer: HttpServer | undefined;
   private localWss: WebSocketServer | undefined;
@@ -155,7 +122,7 @@ export class PeerRelayV2Tunnel {
   private tunnelSessionId: string | undefined;
   private readonly outboundRing: RelayV2ReplayRing;
   private transportReady = false;
-  private lastNotifiedConnected = false;
+  private lastRoute = "offline";
   private disconnectedAt = 0;
   private connectInFlight: Promise<void> | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
@@ -177,7 +144,28 @@ export class PeerRelayV2Tunnel {
   private readonly localHttpConnectTimeoutMs: number;
   private readonly primaryRetryDelayMs: number;
 
-  constructor(private readonly options: PeerRelayV2TunnelOptions) {
+  readonly lan: PeerLanRoute<PeerRelayV2Tunnel>;
+  constructor(
+    private readonly options: PeerRelayV2TunnelOptions,
+    private readonly direct = false,
+    private readonly totals = { lanBytes: 0, relayBytes: 0 },
+  ) {
+    this.lan = new PeerLanRoute(
+      options,
+      () => this.notifyConnectionState(),
+      (ws, cipher) => {
+        const lane = new PeerRelayV2Tunnel(
+          { ...options, resumeGraceMs: 0, onConnectionStateChanged: undefined },
+          true,
+          this.totals,
+        );
+        lane.ws = ws;
+        lane.cipher = cipher;
+        lane.transportReady = true;
+        lane.attachActiveSession(ws, cipher);
+        return lane;
+      },
+    );
     this.activeRelayUrl = options.relayUrl;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     this.failoverBudgetMs = Math.max(200, options.failoverBudgetMs ?? DEFAULT_FAILOVER_BUDGET_MS);
@@ -223,6 +211,25 @@ export class PeerRelayV2Tunnel {
   }
 
   get connected(): boolean {
+    return this.relayReady || !!this.lan.active;
+  }
+  get diagnostics() {
+    const current = this.lan.active
+      ? ("lan" as const)
+      : this.relayReady
+        ? ("relay" as const)
+        : ("offline" as const);
+    return {
+      current,
+      oldRelayStreams: current === "lan" && (this.httpStreams.size > 0 || this.wsStreams.size > 0),
+      ...this.totals,
+    };
+  }
+  private count(frame: MuxFrame, bytes: number) {
+    if (isBusinessInboundMuxFrame(frame))
+      this.totals[this.direct ? "lanBytes" : "relayBytes"] += bytes;
+  }
+  private get relayReady(): boolean {
     return (
       !this.closed &&
       this.transportReady &&
@@ -233,10 +240,10 @@ export class PeerRelayV2Tunnel {
 
   private notifyConnectionState(): void {
     if (this.closed) return;
-    const next = this.connected;
-    if (next === this.lastNotifiedConnected) return;
-    this.lastNotifiedConnected = next;
-    this.options.onConnectionStateChanged?.(next);
+    const next = this.diagnostics.current;
+    if (next === this.lastRoute) return;
+    this.lastRoute = next;
+    this.options.onConnectionStateChanged?.(this.connected);
   }
 
   private currentLastRecvSeq(): bigint {
@@ -409,8 +416,9 @@ export class PeerRelayV2Tunnel {
   }
 
   private async connectSession(signal?: AbortSignal): Promise<void> {
-    if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
-    if (this.connected) return;
+    if (this.closed || this.direct)
+      throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
+    if (this.relayReady) return;
     const hadPendingReconnect = this.reconnectTimer !== undefined;
     if (this.reconnectTimer !== undefined) {
       clearTimeout(this.reconnectTimer);
@@ -423,7 +431,7 @@ export class PeerRelayV2Tunnel {
           if (
             !this.closed &&
             !this.authRejected &&
-            !this.connected &&
+            !this.relayReady &&
             !(err instanceof PeerHostPolicyError) &&
             (hadPendingReconnect || this.hasResumableSession())
           ) {
@@ -1038,6 +1046,7 @@ export class PeerRelayV2Tunnel {
 
     const onDisconnect = (code?: number): void => {
       if (this.ws !== ws) return;
+      if (this.direct) return this.close();
       this.ws = undefined;
       this.transportReady = false;
       this.clearAckTimer();
@@ -1107,6 +1116,7 @@ export class PeerRelayV2Tunnel {
       let frame: MuxFrame;
       try {
         frame = cipher.decryptMuxFrame(rawBuf);
+        this.count(frame, rawBuf.length);
         stage = "frame";
         this.handleInboundMuxFrame(ws, frame);
       } catch {
@@ -1147,7 +1157,7 @@ export class PeerRelayV2Tunnel {
     }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
-      if (this.closed || this.authRejected || this.connected) return;
+      if (this.closed || this.authRejected || this.relayReady) return;
       void this.connectSession().catch(() => {
         if (!this.closed && !this.authRejected) {
           this.scheduleReconnect();
@@ -1183,6 +1193,7 @@ export class PeerRelayV2Tunnel {
     if (!isWsOpen || !targetWs) {
       return true;
     }
+    this.count(frame, encrypted.length);
     targetWs.send(encrypted, { binary: true }, (err) => {
       if (err && this.ws === targetWs) targetWs.terminate();
     });
@@ -1358,7 +1369,9 @@ export class PeerRelayV2Tunnel {
   }
 
   private async handleLocalHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!this.connected) {
+    const lane = this.lan.active;
+    if (lane && isLanPeerPath(req.url ?? "")) return lane.handleLocalHttp(req, res);
+    if (!this.relayReady) {
       const waitAbort = new AbortController();
       const waitTimer = setTimeout(() => {
         waitAbort.abort(new RpcError("remote/offline", "Relay v2 tunnel reconnect timed out"));
@@ -1407,7 +1420,7 @@ export class PeerRelayV2Tunnel {
       head: {
         method,
         path,
-        headers: sanitizeLocalHeaders(req.headers, true),
+        headers: sanitizeLocalHeaders(req.headers, true, this.direct),
         hasBody,
       },
     });
@@ -1453,93 +1466,33 @@ export class PeerRelayV2Tunnel {
     req: IncomingMessage,
     socket: Duplex,
     head: Buffer,
+    wss = this.localWss,
   ): Promise<void> {
-    if (!this.localWss || this.closed) {
+    const lane = this.lan.active;
+    if (lane && isLanPeerPath(req.url ?? "", true))
+      return lane.handleLocalUpgrade(req, socket, head, wss);
+    if (!wss || this.closed) {
       socket.destroy();
       return;
     }
     try {
-      await this.connectSession();
+      if (!this.relayReady) await this.connectSession();
     } catch {
       socket.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
 
-    this.localWss.handleUpgrade(req, socket, head, (localWs) => {
+    wss.handleUpgrade(req, socket, head, (localWs) => {
       const streamId = this.allocateStreamId();
-      const entry: PendingWsStream = {
-        ws: localWs,
-        opened: false,
-        closed: false,
-        pending: [],
-        rxAssembler: new WsFragmentAssembler(MUX_WS_MAX_MESSAGE_BYTES),
-      };
-      this.wsStreams.set(streamId, entry);
-
-      const rawProtocols = req.headers["sec-websocket-protocol"];
-      const protocols =
-        typeof rawProtocols === "string"
-          ? rawProtocols
-              .split(",")
-              .map((v) => v.trim())
-              .filter((v) => v.length > 0)
-          : [];
-
-      const opened = this.sendMux({
-        type: MUX_WS_OPEN,
+      attachLocalWs(
+        req,
+        localWs,
         streamId,
-        open: {
-          path: req.url && req.url.startsWith("/") ? req.url : "/",
-          protocols,
-          acceptEncoding: "gzip",
-        },
-      });
-      if (!opened) {
-        entry.closed = true;
-        this.wsStreams.delete(streamId);
-        localWs.close(1011, "Relay v2 session unavailable");
-        return;
-      }
-
-      localWs.on("message", (data: RawData, isBinary: boolean) => {
-        if (entry.closed) return;
-        const buf = rawDataToBuffer(data);
-        if (buf.length > MUX_WS_MAX_MESSAGE_BYTES) {
-          localWs.close(1009, "message too large");
-          return;
-        }
-        if (!entry.opened) {
-          if (entry.pending.length < MAX_PENDING_WS_FRAMES) {
-            entry.pending.push(
-              isBinary
-                ? { kind: "binary", data: buf }
-                : { kind: "text", text: buf.toString("utf8") },
-            );
-          }
-          return;
-        }
-        this.sendWsPayload(streamId, buf, isBinary);
-      });
-
-      localWs.once("close", (code, reason) => {
-        if (entry.closed) return;
-        entry.closed = true;
-        this.wsStreams.delete(streamId);
-        this.sendMux({
-          type: MUX_WS_CLOSE,
-          streamId,
-          code: isSendableWsCloseCode(code) ? code : 1000,
-          reason: truncateWsCloseReason(reason.toString("utf8")),
-        });
-      });
-
-      localWs.on("error", () => {
-        if (entry.closed) return;
-        entry.closed = true;
-        this.wsStreams.delete(streamId);
-        this.sendMux({ type: MUX_WS_CLOSE, streamId, code: 1011, reason: "local websocket error" });
-      });
+        this.wsStreams,
+        (frame) => this.sendMux(frame),
+        (id, data, binary) => this.sendWsPayload(id, data, binary),
+      );
     });
   }
 
@@ -1563,6 +1516,7 @@ export class PeerRelayV2Tunnel {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.lan.close();
     if (this.reconnectTimer !== undefined) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;

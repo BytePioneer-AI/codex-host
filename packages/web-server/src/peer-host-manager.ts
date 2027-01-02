@@ -15,7 +15,7 @@ import { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { executeSshPeerUpdate, getEditablePeer } from "./peer-host-editable.ts";
 import {
   peerNotificationGrant,
-  requireLocalPeerAdmin,
+  checkPeerPreferences,
   syncPeerNotificationGrants,
   updatePeerNotificationGrant,
 } from "./peer-host-grants.ts";
@@ -42,6 +42,7 @@ import {
   PeerHostPolicyError,
   resolveAndValidatePeerHost,
   sameRelayV2Identity,
+  updateLanPreference,
   validateRelayV2UrlPolicy,
   withRelayV2Url,
   type PeerDnsLookup,
@@ -215,7 +216,10 @@ export class PeerHostManager {
       : [...this.clients.values()];
     const revoked = syncPeerNotificationGrants(targets);
     if (this.nameSync.syncFromManifests(targets) || revoked) this.store.save(this.records());
-    for (const client of targets) this.auxChanges.syncGroupRoutes(client);
+    for (const client of targets) {
+      this.auxChanges.syncGroupRoutes(client);
+      this.relayV2Tunnels.get(client.record.peerId)?.lan.sync(client);
+    }
     this.events.emit(c.REMOTE_PEERS_CHANGED_EVENT);
     this.onChange?.(hostId);
   };
@@ -346,12 +350,8 @@ export class PeerHostManager {
   }
 
   private createRelayV2Tunnel(record: PeerRecord): PeerRelayV2Tunnel {
-    if (!record.relayV2) {
-      throw new RpcError(
-        "remote/invalid-config",
-        "Relay v2 peer is missing Relay v2 configuration",
-      );
-    }
+    if (!record.relayV2)
+      throw new RpcError("remote/invalid-config", "Missing Relay v2 configuration");
     const isOfficialPeer = this.isOfficialRelayV2Peer(record.relayV2);
     const createdTunnel = new PeerRelayV2Tunnel({
       relayUrl: record.relayV2.relayUrl,
@@ -364,8 +364,8 @@ export class PeerHostManager {
         const ownerPeerId = this.findRelayV2TunnelOwner(createdTunnel);
         if (ownerPeerId === undefined) return;
         const client = this.clients.get(ownerPeerId);
-        if (!client || client.state !== "connected") return;
-        this.changed(client.hostId);
+        if (client && (client.state === "connected" || client.record.preferLan))
+          this.changed(client.hostId);
       },
       ...(isOfficialPeer
         ? {
@@ -817,8 +817,11 @@ export class PeerHostManager {
   }
 
   private summarize(client: PeerHostClient): c.RemotePeerSummary {
-    const upgrade = this.upgrades.stateOf(client.record.peerId);
-    return buildPeerSummary(client, this.clients.values(), upgrade);
+    const id = client.record.peerId;
+    const summary = buildPeerSummary(client, this.clients.values(), this.upgrades.stateOf(id));
+    const route = this.relayV2Tunnels.get(id)?.diagnostics;
+    if (route) summary.route = route;
+    return summary;
   }
 
   private async reconnectSshPeerClient(
@@ -1989,8 +1992,8 @@ export class PeerHostManager {
             return { removed: true };
           case "update": {
             const p = c.remotePeerUpdateParamsSchema.parse(input);
-            if (p.extensionNotifications !== undefined) requireLocalPeerAdmin(ctx);
             const old = client.record;
+            checkPeerPreferences(ctx, old, p);
             if (isSshPeerRecord(old)) {
               return executeSshPeerUpdate({
                 client,
@@ -2110,6 +2113,7 @@ export class PeerHostManager {
                 conn.origin === old.origin && conn.token === old.token
                   ? record.nodeId
                   : probedClient?.manifest?.nodeId;
+              updateLanPreference(old, record, p.preferLan);
               updatePeerNotificationGrant(old, record, nodeId, p.extensionNotifications);
               this.assertUniquePeer(record.origin, peerId, record.nodeId, record.relayV2);
               this.store.save(this.records().map((r) => (r.peerId === peerId ? record : r)));

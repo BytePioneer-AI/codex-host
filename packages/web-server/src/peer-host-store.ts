@@ -3,6 +3,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import { isIP, isIPv4 } from "node:net";
 import { z } from "zod";
+import { RpcError } from "./transport.ts";
 import type { DataDir } from "./store.ts";
 import {
   remotePeerColorSchema,
@@ -37,6 +38,7 @@ export interface PeerRecord {
   origin: string;
   token: string;
   enabled: boolean;
+  preferLan?: boolean | undefined;
   /** Local permission for the verified node to notify subscribed Desktop extensions. */
   extensionNotifications?: boolean | undefined;
   transportKind?: RemotePeerTransportKind | undefined;
@@ -57,6 +59,7 @@ const peerRecordSchema = z.object({
   origin: z.string().min(1).max(2048),
   token: z.string().min(1).max(2048),
   enabled: z.boolean(),
+  preferLan: z.boolean().optional(),
   extensionNotifications: z.boolean().optional(),
   transportKind: remotePeerTransportKindSchema.optional(),
   ssh: remotePeerSshConfigSchema.optional(),
@@ -118,6 +121,20 @@ export function sameRelayV2Identity(
   return (
     formatRelayV2PeerOrigin(a) === formatRelayV2PeerOrigin(b) && (a.pin ?? "") === (b.pin ?? "")
   );
+}
+
+export function updateLanPreference(
+  old: PeerRecord,
+  record: PeerRecord,
+  requested: boolean | undefined,
+) {
+  if (requested !== undefined && !record.relayV2)
+    throw new RpcError("remote/invalid-config", "LAN preference requires Relay v2");
+  const unchanged =
+    old.token === record.token &&
+    old.nodeId === record.nodeId &&
+    sameRelayV2Identity(old.relayV2, record.relayV2);
+  record.preferLan = requested ?? (unchanged && old.preferLan);
 }
 
 export function isSameOfficialRelayV2Binding(
@@ -237,6 +254,7 @@ function sanitizePeerRecordForPersistence(record: PeerRecord): PeerRecord {
     updatedAt: record.updatedAt,
   };
   if (record.nodeId !== undefined) persisted.nodeId = record.nodeId;
+  if (record.relayV2 && record.preferLan) persisted.preferLan = true;
   if (record.extensionNotifications !== undefined) {
     persisted.extensionNotifications = record.extensionNotifications;
   }

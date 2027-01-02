@@ -9,6 +9,17 @@ export function requireLocalPeerAdmin(ctx: RpcContext): void {
   }
 }
 
+export function checkPeerPreferences(
+  ctx: RpcContext,
+  record: PeerRecord,
+  params: Pick<PeerRecord, "preferLan" | "extensionNotifications">,
+) {
+  if (params.preferLan !== undefined || params.extensionNotifications !== undefined)
+    requireLocalPeerAdmin(ctx);
+  if (params.preferLan !== undefined && !record.relayV2)
+    throw new RpcError("remote/invalid-config", "LAN preference requires Relay v2");
+}
+
 /** A peerId can survive a change of device. Never transfer the old device's permission. */
 export function updatePeerNotificationGrant(
   previous: PeerRecord,
@@ -57,12 +68,17 @@ export function syncPeerNotificationGrants(clients: readonly PeerHostClient[]): 
   let changed = false;
   for (const client of clients) {
     const { record, manifest } = client;
-    if (record.extensionNotifications && manifest && manifest.nodeId !== record.nodeId) {
+    if (
+      (record.extensionNotifications || record.preferLan) &&
+      manifest &&
+      manifest.nodeId !== record.nodeId
+    ) {
       // A subsequent, separate opt-in should target the verified HTTP peer.
       // SSH identity is pinned by the handshake, never by the manifest.
       client.record = {
         ...record,
         ...(!isSshPeerRecord(record) && manifest.nodeId ? { nodeId: manifest.nodeId } : {}),
+        preferLan: false,
         extensionNotifications: false,
       };
       changed = true;

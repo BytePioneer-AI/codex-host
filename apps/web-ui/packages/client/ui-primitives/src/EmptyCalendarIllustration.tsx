@@ -41,7 +41,7 @@ function CalendarCard({ shadow, title, badge, actionLabel }: CalendarCardProps):
       <text className={css.title} x="56" y="48" fontSize="12.5" fontWeight="500">
         {title}
       </text>
-      <g transform="translate(216 34)">
+      <g className={css.badgeGroup} transform="translate(216 34)">
         <rect className={css.badgeBg} width="48" height="18" rx="5" />
         <text
           className={css.badgeText}
@@ -124,7 +124,7 @@ export function EmptyCalendarIllustration({
           </linearGradient>
         </defs>
 
-        <g transform="translate(30 34) scale(0.814)">
+        <g className={css.scene} transform="translate(30 34) scale(0.814)">
           <g className={clsx(css.back, css.backLeft)}>
             <CalendarCard
               shadow={`url(#${id}-shadow)`}

@@ -126,3 +126,36 @@
     transition: none;
   }
 }
+
+/* Keep SVG card labels readable (>= 11px rendered even on 320px screens) without changing desktop. */
+:global([data-phone]) .scene {
+  transform: translate(14px, 24px) scale(0.91);
+}
+
+:global([data-phone]) .title {
+  font-size: var(--dsw-font-s-14-font-size);
+}
+
+:global([data-phone]) .badgeGroup {
+  transform: translate(196px, 30px);
+}
+
+:global([data-phone]) .badgeBg {
+  width: 68px;
+  height: 22px;
+}
+
+:global([data-phone]) .badgeText {
+  transform: translate(10px, 3.5px);
+  font-size: var(--dsw-font-s-14-font-size);
+  letter-spacing: 0.02em;
+}
+
+:global([data-phone]) .btnInk {
+  transform: translate(34px, 13px);
+}
+
+:global([data-phone]) .btnLabel {
+  transform: translate(-32px, 1px);
+  font-size: var(--dsw-font-s-14-font-size);
+}

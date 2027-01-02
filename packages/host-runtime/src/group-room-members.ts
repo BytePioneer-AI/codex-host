@@ -93,6 +93,60 @@ function newHandle(base: string, taken: ReadonlySet<string>): string {
 
 const RESERVED_MENTION_NAMES = new Set(["all", "所有人"]);
 
+export function seatMember(
+  room: GroupRoom,
+  target: {
+    memberId?: string | undefined;
+    memberHandle?: string | undefined;
+    memberName?: string | undefined;
+  },
+  options?: {
+    allowDisplayName?: boolean | undefined;
+    removedMessage?: string | undefined;
+  },
+): GroupMember {
+  const allowDisplayName = options?.allowDisplayName === true;
+  if (target.memberId !== undefined) {
+    const member = room.members.find((m) => m.memberId === target.memberId);
+    if (!member) throw invalid("Group member not found");
+    if (member.status === "removed") {
+      throw invalid(options?.removedMessage ?? "Cannot rebind a removed group member");
+    }
+    return member;
+  }
+  if (target.memberHandle !== undefined) {
+    const byHandle = room.members.find(
+      (m) => m.handle === target.memberHandle && m.status !== "removed",
+    );
+    if (byHandle) return byHandle;
+    if (allowDisplayName) {
+      const byName = seatMemberByName(room, target.memberHandle);
+      if (byName) return byName;
+    }
+    throw invalid(`Unknown group handle @${target.memberHandle}`);
+  }
+  if (target.memberName !== undefined) {
+    if (!allowDisplayName) {
+      throw invalid(`Unknown group member name @${target.memberName}`);
+    }
+    const member = seatMemberByName(room, target.memberName);
+    if (!member) throw invalid(`Unknown group member name @${target.memberName}`);
+    return member;
+  }
+  throw invalid("Provide memberId, memberHandle or memberName");
+}
+
+/** Roster display names are unique among active seats, so a case-insensitive match is stable. */
+function seatMemberByName(room: GroupRoom, name: string): GroupMember | undefined {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) return undefined;
+  const matches = room.members.filter(
+    (m) => m.status !== "removed" && m.displayName.trim().toLowerCase() === normalized,
+  );
+  if (matches.length > 1) throw invalid(`Ambiguous group member name @${name}`);
+  return matches[0];
+}
+
 export function validateGroupRoster(room: GroupRoom): void {
   const active = room.members.filter((m) => m.status !== "removed");
   if (active.some((m) => m.handle === "all"))

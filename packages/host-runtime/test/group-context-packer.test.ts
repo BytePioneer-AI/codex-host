@@ -20,6 +20,40 @@ import { GROUP_UNREAD_FILE_MAX_BYTES } from "../src/group-unread-file.js";
 import { validateGroupRoster } from "../src/group-room-members.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
+it("limits routine decision hints to references for the leader and bound owner", () => {
+  const leader = groupMember("lead"),
+    owner = groupMember("lab"),
+    other = groupMember("other");
+  const room = groupRoom([leader, owner, other], {
+    leaderMemberId: leader.memberId,
+    assignments: [
+      {
+        sourceSeq: 1,
+        ownerId: owner.memberId,
+        ownerThreadId: owner.threadId,
+        attempt: 1,
+        version: 3,
+        afterSeq: 1,
+        status: "assigned",
+        decision: { question: "question-text", answer: "answer-text", askedAtVersion: 1 },
+      },
+    ],
+  });
+  const context = (member: GroupMember) =>
+    packGroupContext(room, member, [groupMessage(room.roomId, 2, "continue")]);
+  expect(context(leader)).toContain("#1 v3 answered");
+  expect(context(owner)).toContain("#1 v3 answered");
+  expect(context(owner)).not.toMatch(/question-text|answer-text/);
+  expect(context(other)).not.toContain("<decisions>");
+  expect(context({ ...owner, threadId: other.threadId })).not.toContain("<decisions>");
+  room.members[1]!.threadId = other.threadId;
+  expect(context(leader)).toContain("#1 v3 handoff");
+  room.members[1]!.threadId = owner.threadId;
+  delete room.leaderMemberId;
+  expect(context(owner)).not.toContain("ask the leader once");
+  expect(context(owner)).toContain("restore an active local leader");
+});
+
 it("packs only unread public messages from other Threads and includes rules and roster only when needed", () => {
   const self = groupMember("pi", { lastDeliveredSeq: 2 });
   const other = groupMember("other", {

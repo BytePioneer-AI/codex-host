@@ -23,6 +23,7 @@ import {
   type GroupUnreadFile,
 } from "./group-unread-file.js";
 import { formatGroupUiCardsRule } from "./ui-cards-prompt.js";
+import { decisionState, hasDecisionLeader } from "./group-decisions.js";
 
 export interface GroupMemberActivity {
   readonly memberId: string;
@@ -253,6 +254,7 @@ function memoryBlock(
 function header(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
+    threadId?: string | undefined;
     memberId?: string | undefined;
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
@@ -267,6 +269,24 @@ function header(
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
     result += rulesBlock(room, self, includeOptionalHints, sidebarBrowserPrompt, artifactsPrompt);
+  }
+  if (includeOptionalHints && !self.hostId && self.memberId && room.assignments?.length) {
+    const leader = self.memberId === room.leaderMemberId;
+    const refs = room.assignments
+      .filter(
+        (t) =>
+          t.status !== "accepted" &&
+          (leader || (t.ownerId === self.memberId && t.ownerThreadId === self.threadId)),
+      )
+      .slice(-8)
+      .map((t) => `#${t.sourceSeq} v${t.version} ${decisionState(room, t)}`);
+    const guidance = !hasDecisionLeader(room)
+      ? "Reuse answers. To raise new questions, restore an active local leader first."
+      : leader
+        ? "Route handoffs, answer pending questions and summarize results."
+        : "Reuse answers or ask the leader once.";
+    if (refs.length)
+      result += `<decisions>${refs.join(", ")}. Read with "$CODEXHOST_CLI_PATH" group decision ${room.roomId}. ${guidance} Never delegate native approvals or copy private content.</decisions>\n`;
   }
   result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;

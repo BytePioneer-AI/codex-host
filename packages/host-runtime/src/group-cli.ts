@@ -18,6 +18,7 @@ import {
   groupCliResetMemberParamsSchema,
   groupMemberHandleSchema,
   groupMemberIdSchema,
+  groupDecisionCommandSchema,
   groupRoomIdSchema,
   groupUnmentionedPolicySchema,
   groupsAddMemberResultSchema,
@@ -59,6 +60,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
+import { fields as textFields } from "./delegation-cli-text.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import type { GroupRoomHost } from "./group-room-host.js";
@@ -75,6 +77,7 @@ export const GROUP_CLI_MEMBER_REMOVE = "/v1/group/member/remove";
 export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
 export const GROUP_CLI_MEMBER_RESET = "/v1/group/member/reset";
 export const GROUP_CLI_MEMORY_READ = "/v1/group/memory/read";
+export const GROUP_CLI_DECISION = "/v1/group/decision";
 export const GROUP_CLI_MEMORY_UPDATE = "/v1/group/memory/update";
 export type GroupCliApi = Pick<
   GroupRoomHost,
@@ -92,6 +95,7 @@ export type GroupCliApi = Pick<
   | "resetMembers"
 > & {
   activeNativeThreadIds(): readonly string[];
+  decisionsFromCli?: GroupRoomHost["decisionsFromCli"];
 };
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
@@ -297,6 +301,21 @@ export function routeGroupCliRequest(
     const parsed = groupsResetMembersParamsSchema.safeParse(params);
     if (!parsed.success) throw invalid("Invalid group reset parameters");
     return api.resetMembers(parsed.data);
+  }
+  if (route === GROUP_CLI_DECISION) {
+    if (auth?.kind !== "agent")
+      throw new DelegationControlError("FORBIDDEN", "请在已加入群聊的成员线程中操作");
+    if (!api.decisionsFromCli)
+      throw new DelegationControlError("UNSUPPORTED", "当前 Host 不支持群决策");
+    const { callerThreadId, ...params } = body;
+    const caller = resolveAgentThreadId(api, auth, callerThreadId, "read");
+    const room = groupRoomIdSchema.safeParse(params.roomId);
+    if (!room.success) throw invalid("需要有效的群 UUID");
+    if (Object.keys(params).length === 1) return api.decisionsFromCli(room.data, caller);
+    const command = groupDecisionCommandSchema.safeParse(params);
+    if (!command.success)
+      throw invalid("请检查群决策动作、来源、版本和参数，参见 group decision --help");
+    return api.decisionsFromCli(room.data, caller, command.data);
   }
   if (route === GROUP_CLI_MEMORY_READ) {
     const { callerThreadId, ...params } = body;
@@ -1025,6 +1044,56 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, formatRebind(result));
   }
 
+  if (input.command === "decision") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const [roomId, action] = positionals;
+    if (positionals.length > 2 || !groupRoomIdSchema.safeParse(roomId).success)
+      throw invalid("需要有效的群 UUID");
+    assertAllowedOptions(
+      options,
+      new Set(
+        action === undefined
+          ? []
+          : [
+              "--from",
+              "--expected-version",
+              ...(action === "route" ? ["--member"] : ["--message", "--message-file"]),
+            ],
+      ),
+    );
+    const format = parseFormat(options);
+    const params: Record<string, unknown> = { roomId };
+    if (action !== undefined) {
+      const update = groupDecisionCommandSchema.safeParse({
+        roomId,
+        action,
+        sourceSeq: parseBoundedIntOption(options, "--from", 1, Number.MAX_SAFE_INTEGER),
+        expectedVersion: parseBoundedIntOption(
+          options,
+          "--expected-version",
+          0,
+          Number.MAX_SAFE_INTEGER,
+        ),
+        ...(action === "route"
+          ? { member: parseResetMemberTarget(options.get("--member") ?? "") }
+          : { message: await resolveCliTextInput(options, "--message", input.stdin) }),
+      });
+      if (!update.success)
+        throw invalid("请检查群决策动作、来源、版本和参数，参见 group decision --help");
+      Object.assign(params, update.data);
+    }
+    if (input.callerThreadId) params.callerThreadId = input.callerThreadId;
+    const result = await input.request(GROUP_CLI_DECISION, params);
+    // Keep continuation lines distinct from real decision fields.
+    const text =
+      format === "text"
+        ? textFields(result)
+            .map((line) => line.replace(/\r\n|[\r\n\u0085\u2028\u2029]/gu, "\n  "))
+            .join("\n")
+        : "";
+    return renderOutput(format, result, text);
+  }
+
   if (input.command === "memory") {
     const [subcommand, ...subArgs] = input.arguments;
     if (subcommand !== "read" && subcommand !== "update") {
@@ -1099,7 +1168,7 @@ export async function runGroupCli(input: {
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group create, group delete, group read, group post, group reset, group member add|remove|rebind|reset or group memory; see group --help",
+      "Use group list, group create, group delete, group read, group post, group reset, group decision, group member add|remove|rebind|reset or group memory; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

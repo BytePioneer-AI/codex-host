@@ -263,6 +263,7 @@ export function createDelegationGroupHandlers(
     deleteFromCli: (input) => groups.deleteFromCli(input),
     read: (input, callerThreadId) => groups.read(input, callerThreadId),
     readMemoryFromCli: (input, callerThreadId) => groups.readMemoryFromCli(input, callerThreadId),
+    decisionsFromCli: (roomId, caller, command) => groups.decisionsFromCli(roomId, caller, command),
     updateMemoryFromCli: (input, callerThreadId) =>
       groups.updateMemoryFromCli(input, callerThreadId),
     postFromCli: (input, handles, threadId) => groups.postFromCli(input, handles, threadId),

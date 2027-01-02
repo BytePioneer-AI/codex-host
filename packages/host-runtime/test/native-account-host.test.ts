@@ -261,6 +261,55 @@ describe("local Codex read-only identity startup", () => {
     },
   );
 
+  it("replaces an idle backend after another program signed in to another account", async () => {
+    const first = nativeFixture();
+    const local = await startLocal(true);
+    const scope = local.officialRuntimeScope;
+    const authFile = path.join(scope.permanentHome, "auth.json");
+    const signIn = (account_id: string, access_token: string) =>
+      writeFile(
+        authFile,
+        JSON.stringify({ tokens: { access_token, refresh_token: "fixture", account_id } }),
+      );
+    const changes: unknown[] = [];
+    local.subscribeCodexAuthChanged((event) => changes.push(event));
+    await signIn("account-a", "first");
+    const client = new OfficialRuntimeClient({ scope, output: async () => {} });
+    await client.initialize();
+    await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
+    await client.request("thread/start", {});
+
+    // Codex renews its own tokens in this file all the time.
+    await signIn("account-a", "renewed token");
+    await client.request("thread/start", {});
+    await rm(authFile);
+    await client.request("thread/start", {});
+    expect(first.stop).not.toHaveBeenCalled();
+
+    await signIn("account-b", "first");
+    first.notify({
+      method: "turn/started",
+      params: { threadId: "voice-thread", turn: { id: "turn", status: "inProgress" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+    await scope.refreshBeforeRequest();
+    expect(first.stop).not.toHaveBeenCalled();
+    first.notify({
+      method: "turn/completed",
+      params: { threadId: "voice-thread", turn: { id: "turn", status: "completed" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(false));
+
+    const second = nativeFixture();
+    for (let i = 0; i < 2; i++) await client.request("thread/start", {});
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(second.start).toHaveBeenCalledOnce();
+    expect(second.stop).not.toHaveBeenCalled();
+    expect(second.requests.filter(({ method }) => method === "thread/start")).toHaveLength(2);
+    expect(changes).toEqual([{ liveChanged: true }]);
+    client.close();
+  });
+
   it("rejects a retained generation whose executable was removed without stopping active work", async () => {
     const files = await runtimeFiles("active");
     const first = nativeFixture();

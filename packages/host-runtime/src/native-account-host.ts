@@ -14,6 +14,7 @@ import {
   type CodexAccountControl,
 } from "./account/codex-account-control.js";
 import { CodexAuthController } from "./account/codex-auth.js";
+import { CodexLiveAccountWatch } from "./account/codex-live-account.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
 import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { officialEnvironment } from "./app-server-host.js";
@@ -236,6 +237,8 @@ export async function prepareLocalCodex(input: {
   let attemptedRevision = 0;
   let startupConfigured = false;
   let backendFiles: CodexRuntimeFile[] = [];
+  const liveAccount = new CodexLiveAccountWatch(home);
+  let accountReplaced = false;
   // A status clear must retain the retry target, including Desktop installs outside known bundles.
   let missingExecutable: { path: string; fromDesktop: boolean } | undefined;
 
@@ -265,6 +268,10 @@ export async function prepareLocalCodex(input: {
     recovery: {},
     shouldReplaceIdleBackend: () => {
       if (!running) return false;
+      if (liveAccount.changed()) {
+        accountReplaced = true;
+        return true;
+      }
       if (registrationChanged() || codexRuntimeFilesChanged(backendFiles)) return true;
       if (!input.deferStart) return false;
       const next = effectiveStartup();
@@ -316,6 +323,7 @@ export async function prepareLocalCodex(input: {
           );
         }
         backendFiles = captureCodexRuntimeFiles(configuration.stockCodexPath);
+        liveAccount.capture();
         running = configuration;
         const registration = remoteControlScope();
         runningRemoteControlDisabled = needsOfficialRemoteControlDisabled(registration);
@@ -564,6 +572,11 @@ export async function prepareLocalCodex(input: {
         startupRevision++;
       }
       if (registrationChanged()) reconcileRegistration();
+      if (accountReplaced) {
+        accountReplaced = false;
+        // The cached account and limits belong to the previous process.
+        broadcastCodexAuthChanged({ liveChanged: true });
+      }
     }
   });
 

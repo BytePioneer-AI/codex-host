@@ -161,19 +161,13 @@ public struct KeyboardFollowState: Equatable, Sendable {
         return [prepare, .layout(motionLayout)]
     }
 
-    /// A finger is about to reach the keyboard. Getting the taller layout ready takes the page a few
-    /// frames, so start before the keyboard gives way.
-    public mutating func fingerApproaches() -> [Effect] {
-        guard phase == .resting, target > 0 else { return [] }
-        phase = .tracking
-        layoutInset = 0
-        return [.track(inset: target, layout: 0), .layout(0)]
-    }
-
     public mutating func keyboardTracked(to inset: Double) -> [Effect] {
         let clamped = min(max(0, inset), target)
         if phase == .resting, clamped < target - 0.5 {
-            return fingerApproaches() + [.track(inset: clamped, layout: 0)]
+            phase = .tracking
+            layoutInset = 0
+            // Capture the old layout before growing the viewport.
+            return [.track(inset: target, layout: 0), .layout(0), .track(inset: clamped, layout: 0)]
         }
         return phase == .tracking ? [.track(inset: clamped, layout: 0)] : []
     }

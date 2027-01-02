@@ -49,8 +49,8 @@ struct KeyboardFollowTests {
 
     @Test func dragPreparesTheLayoutThenTracksAndHandsOverToTheReleaseMotion() {
         var state = opened()
-        #expect(state.fingerApproaches() == [.track(inset: 329, layout: 0), .layout(0)])
-        #expect(state.fingerApproaches().isEmpty)
+        #expect(state.keyboardTracked(to: 300)
+            == [.track(inset: 329, layout: 0), .layout(0), .track(inset: 300, layout: 0)])
         #expect(state.keyboardTracked(to: 200) == [.track(inset: 200, layout: 0)])
         // Let go to close, or to spring back to where it was.
         var closing = state
@@ -63,8 +63,8 @@ struct KeyboardFollowTests {
     @Test func aGuideThatHasNotMovedIsNotADrag() {
         var state = opened()
         #expect(state.keyboardTracked(to: 329).isEmpty)
-        #expect(state.keyboardTracked(to: 300)
-            == [.track(inset: 329, layout: 0), .layout(0), .track(inset: 300, layout: 0)])
+        #expect(state.layoutInset == 329)
+        #expect(state.phase == .resting)
     }
 
     private func opened() -> KeyboardFollowState {
@@ -128,6 +128,7 @@ struct KeyboardFollowTests {
         let script = NativeBridgeScript.makeDocumentStartScript(initialHostName: "Mac", allowedOrigins: [])
         #expect(script.contains("__codexhostNativeKeyboard"))
         #expect(script.contains("configureKeyboard"))
+        #expect(script.contains("dismissRegion"))
         #expect(script.contains("keyboardSettled"))
     }
 }

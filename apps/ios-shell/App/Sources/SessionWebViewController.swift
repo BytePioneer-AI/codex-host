@@ -1689,7 +1689,7 @@ extension SessionWebViewController: WKScriptMessageHandler {
         case "configureKeyboard":
             keyboardFollow?.configure(
                 follow: body["follow"] as? Bool ?? false,
-                dismissible: body["dismissible"] as? Bool ?? false
+                dismissRegion: body["dismissRegion"] as? [String: Double]
             )
         case "keyboardSettled":
             keyboardFollow?.pageSettled()

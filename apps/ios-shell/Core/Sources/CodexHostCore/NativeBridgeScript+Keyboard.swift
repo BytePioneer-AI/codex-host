@@ -4,8 +4,9 @@ extension NativeBridgeScript {
     /// `window.__codexhostNativeKeyboard` (v1): lets the page move its composer with the software
     /// keyboard instead of jumping to the final layout.
     ///
-    /// Web → native: `configure({ follow, dismissible })` posts `configureKeyboard`. Until a page
+    /// Web → native: `configure({ follow, dismissRegion })` posts `configureKeyboard`. Until a page
     /// asks to follow, the shell resizes the web view with the keyboard as older pages expect.
+    /// A dismiss region limits interactive dismissal to the transcript.
     /// `settled()` posts `keyboardSettled` once nothing in the page moves any more.
     /// Native → Web: `__codexhostDispatchKeyboardEvent(event)` with `type` one of
     /// - `prepare`: the keyboard is about to animate `from` → `to`, and the web view is laid out for
@@ -35,7 +36,7 @@ extension NativeBridgeScript {
                 postToNative({
                   action: "configureKeyboard",
                   follow: !!(options && options.follow),
-                  dismissible: !!(options && options.dismissible)
+                  dismissRegion: (options && options.dismissRegion) || null
                 });
               },
               settled: function () {

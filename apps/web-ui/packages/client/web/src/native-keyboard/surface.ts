@@ -18,6 +18,19 @@ export interface KeyboardSurface {
   readonly transcript?: HTMLElement;
 }
 
+export type KeyboardDismissRegion = Pick<DOMRectReadOnly, "x" | "y" | "width" | "height">;
+
+/** The part of the transcript above the composer, even if it floats over the scroller. */
+export function keyboardDismissRegion(
+  surface: KeyboardSurface | null,
+): KeyboardDismissRegion | null {
+  if (!surface?.transcript?.isConnected) return null;
+  const { x, y, width, bottom } = surface.transcript.getBoundingClientRect();
+  const composerTop = surface.composer?.getBoundingClientRect().top ?? bottom;
+  const height = Math.min(bottom, composerTop) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
 /** A field above this share of the page is never covered by a keyboard. */
 const CLEAR_OF_KEYBOARD = 0.4;
 /** Dialogs docked to the bottom keep at most this distance to the screen edge. */
@@ -93,4 +106,15 @@ export function floatingControls(transcript: HTMLElement): HTMLElement[] {
       !child.contains(transcript) &&
       child.getBoundingClientRect().top > top + height / 2,
   );
+}
+
+/** The child that carries the transcript's height. */
+export function tallestChild(scroller: HTMLElement): HTMLElement | null {
+  let tallest: HTMLElement | null = null;
+  for (const child of scroller.children) {
+    if (child instanceof HTMLElement && child.offsetHeight > (tallest?.offsetHeight ?? 0)) {
+      tallest = child;
+    }
+  }
+  return tallest;
 }

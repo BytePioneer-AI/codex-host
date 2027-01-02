@@ -8,7 +8,14 @@
  * @module @deepseek-ai/dsh-client-web/src/native-keyboard/follower
  */
 import { offsetAt, remainingOffsets, type KeyboardPath, type KeyboardTravel } from "./motion.ts";
-import { floatingControls, resolveKeyboardSurface, type KeyboardSurface } from "./surface.ts";
+import {
+  floatingControls,
+  keyboardDismissRegion,
+  resolveKeyboardSurface,
+  tallestChild,
+  type KeyboardDismissRegion,
+  type KeyboardSurface,
+} from "./surface.ts";
 
 export type NativeKeyboardEvent = { readonly viewHeight: number } & (
   | {
@@ -31,7 +38,10 @@ export type NativeKeyboardEvent = { readonly viewHeight: number } & (
 /** `window.__codexhostNativeKeyboard`, injected by iOS shells that can follow. */
 export interface NativeKeyboardBridge {
   readonly version: 1;
-  configure(options: { readonly follow: boolean; readonly dismissible: boolean }): void;
+  configure(options: {
+    readonly follow: boolean;
+    readonly dismissRegion: KeyboardDismissRegion | null;
+  }): void;
   settled(): void;
   onEvent(listener: (event: NativeKeyboardEvent) => void): () => void;
 }
@@ -83,17 +93,6 @@ function verticalOffset(element: HTMLElement): number {
 
 function translateY(offset: number): string {
   return `0 ${offset.toFixed(2)}px`;
-}
-
-/** The child that carries the transcript's height. */
-function tallestChild(scroller: HTMLElement): HTMLElement | null {
-  let tallest: HTMLElement | null = null;
-  for (const child of scroller.children) {
-    if (child instanceof HTMLElement && child.offsetHeight > (tallest?.offsetHeight ?? 0)) {
-      tallest = child;
-    }
-  }
-  return tallest;
 }
 
 export class NativeKeyboardFollower {
@@ -159,12 +158,18 @@ export class NativeKeyboardFollower {
     if (surface?.composer !== this.surface?.composer) this.finish();
     this.field = field;
     this.surface = surface;
-    const follow = surface !== null;
-    const dismissible = follow && surface.kind !== "dialog" && surface.kind !== "static";
-    const key = `${String(follow)}/${String(dismissible)}`;
+    this.configureSurface();
+  }
+
+  private configureSurface(): void {
+    const options = {
+      follow: this.surface !== null,
+      dismissRegion: keyboardDismissRegion(this.surface),
+    };
+    const key = JSON.stringify(options);
     if (key === this.configured) return;
     this.configured = key;
-    this.bridge.configure({ follow, dismissible });
+    this.bridge.configure(options);
   }
 
   private handle(event: NativeKeyboardEvent): void {
@@ -185,6 +190,7 @@ export class NativeKeyboardFollower {
         this.restInset = event.inset;
         // Otherwise the resize it announces is still on its way.
         if (this.motion !== null && this.hasLayout(event.inset) && !this.settle()) this.finish();
+        if (this.motion === null) this.configureSurface();
         break;
     }
   }
@@ -197,7 +203,10 @@ export class NativeKeyboardFollower {
 
   private layoutChanged(): void {
     const { motion } = this;
-    if (motion === null || this.settle()) return;
+    if (motion === null || this.settle()) {
+      this.configureSurface();
+      return;
+    }
     if (!this.hasLayout(motion.layout)) this.finish();
     else if (motion.travels === null) this.place(motion);
   }

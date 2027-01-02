@@ -16,9 +16,6 @@ final class KeyboardFollowController: NSObject {
     /// How long a busy page may keep the web view at the size it has during the motion.
     private static let settleTimeout: TimeInterval = 0.25
 
-    /// How far ahead of a finger reaching the keyboard the page gets the layout for dragging it.
-    private static let approachTime: TimeInterval = 0.1
-
     private unowned let view: UIView
     private unowned let container: UIView
     private let currentWebView: () -> WKWebView?
@@ -29,7 +26,7 @@ final class KeyboardFollowController: NSObject {
 
     private var state = KeyboardFollowState()
     private var pageFollows = false
-    private var pageAllowsDismissal = false
+    private var dismissRegion: CGRect?
     /// Motions the keyboard has completed, and the page has caught up with.
     private var endedGeneration: UInt64?
     private var settledGeneration: UInt64?
@@ -54,11 +51,17 @@ final class KeyboardFollowController: NSObject {
     // MARK: - Page
 
     /// The page says whether its focused field can follow the keyboard (`configureKeyboard`).
-    func configure(follow: Bool, dismissible: Bool) {
+    func configure(follow: Bool, dismissRegion: [String: Double]?) {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         pageFollows = follow
-        pageAllowsDismissal = follow && dismissible
-        if !pageAllowsDismissal { setDismissScrollView(nil) }
+        if follow, let rect = dismissRegion,
+           let x = rect["x"], let y = rect["y"], let width = rect["width"], let height = rect["height"],
+           x.isFinite, y.isFinite, width.isFinite, height.isFinite, width > 0, height > 0 {
+            self.dismissRegion = CGRect(x: x, y: y, width: width, height: height)
+        } else {
+            self.dismissRegion = nil
+        }
+        if self.dismissRegion == nil { setDismissScrollView(nil) }
         if let webView = currentWebView(), touchObserverWebView !== webView {
             touchObserverWebView = webView
             let observer = UIGestureRecognizer()
@@ -77,7 +80,7 @@ final class KeyboardFollowController: NSObject {
     /// A new document has not asked for anything yet.
     func resetPage() {
         pageFollows = false
-        pageAllowsDismissal = false
+        dismissRegion = nil
         setDismissScrollView(nil)
         setFollowing(false)
     }
@@ -290,13 +293,6 @@ final class KeyboardFollowController: NSObject {
 
     @objc private func dismissPanChanged(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
-        case .began, .changed:
-            guard isFollowing, pageAllowsDismissal, state.phase == .resting else { return }
-            let speed = pan.velocity(in: view).y
-            let distance = view.keyboardLayoutGuide.layoutFrame.minY - pan.location(in: view).y
-            if speed > 0, distance < max(60, speed * Self.approachTime) {
-                apply(state.fingerApproaches())
-            }
         case .ended, .cancelled, .failed:
             checkRest()
         default:
@@ -331,11 +327,13 @@ final class KeyboardFollowController: NSObject {
 extension KeyboardFollowController: UIGestureRecognizerDelegate {
     /// Sees every touch before the web view's scroll views do, and never takes one.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard isFollowing, pageAllowsDismissal else { return false }
-        if state.phase == .resting, state.target > 0,
-           let webView = gestureRecognizer.view as? WKWebView, webView === currentWebView() {
-            setDismissScrollView(webView.scrollView.firstVerticalScroller(at: touch.location(in: webView), from: webView))
-        }
+        guard isFollowing, state.phase == .resting, state.target > 0,
+              let region = dismissRegion, let webView = gestureRecognizer.view as? WKWebView,
+              webView === currentWebView(), webView.scrollView.zoomScale == 1 else { return false }
+        let scroller = region.contains(touch.location(in: webView))
+            ? webView.scrollView.verticalScroller(covering: region, in: webView)
+            : nil
+        setDismissScrollView(scroller)
         return false
     }
 }
@@ -385,15 +383,14 @@ private final class KeyboardTrackerView: UIView {
 }
 
 private extension UIScrollView {
-    /// The outermost scroller inside the page under `point`: the transcript rather than a code
-    /// block or the draft field in it. WebKit gives every scrollable element its own scroll view.
-    func firstVerticalScroller(at point: CGPoint, from source: UIView) -> UIScrollView? {
+    /// The scroll view must cover the transcript, including when the touch starts over a code block.
+    func verticalScroller(covering region: CGRect, in source: UIView) -> UIScrollView? {
         var queue = subviews
         while !queue.isEmpty {
             let candidate = queue.removeFirst()
             if let scroller = candidate as? UIScrollView,
                scroller.contentSize.height > scroller.bounds.height + 1,
-               scroller.bounds.contains(scroller.convert(point, from: source)) {
+               scroller.bounds.insetBy(dx: -1, dy: -1).contains(scroller.convert(region, from: source)) {
                 return scroller
             }
             queue.append(contentsOf: candidate.subviews)

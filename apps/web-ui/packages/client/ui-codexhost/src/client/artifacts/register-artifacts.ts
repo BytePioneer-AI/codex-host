@@ -442,6 +442,7 @@ export function registerArtifacts(ctx: ClientContext): void {
     ctx.layout.selectPanel(null);
     ctx.uiWorkspace.openSession(targetSessionId as SessionId);
   };
+  const loadSessionSummary = (id: SessionId) => ctx.sessions.loadSummary(id);
 
   ctx.slots.inject("main", () =>
     ctx.slots.register(
@@ -451,6 +452,7 @@ export function registerArtifacts(ctx: ClientContext): void {
         locale: ARTIFACTS_NS,
         inject: (): ArtifactsLibraryPageFace => ({
           sessionsList: ctx.sessions.list,
+          loadSessionSummary,
           onOpenSession: openOriginSession,
           onClose: () => ctx.layout.selectPanel(null),
         }),

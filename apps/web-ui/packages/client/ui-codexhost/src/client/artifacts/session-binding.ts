@@ -323,22 +323,27 @@ export function resolveOriginSession(
   return { status: "deleted", originThreadId: trimmed };
 }
 
-/** Fill in missing paths for display only. Keep persisted summaries and their cache untouched. */
+/** A missing catalog row may be archived or on a later page. Keep stored paths authoritative. */
 export function resolveLibraryProjects(
   items: readonly ArtifactSummary[],
   sessionsById: SessionListState["byId"],
-): readonly ArtifactSummary[] {
+) {
   const paths = new Map<string, string | undefined>();
-  return items.map((item) => {
+  const missingOriginIds: SessionId[] = [];
+  const projected = items.map((item) => {
     const id = item.originThreadId?.trim();
     if (!id || item.projectPath?.trim()) return item;
     if (!paths.has(id)) {
       const origin = resolveOriginSession(id, sessionsById);
+      if (origin.status === "deleted" && !parseArtifactSessionIdentity(id).isRemoteDraft) {
+        missingOriginIds.push(id as SessionId);
+      }
       paths.set(id, origin.status === "alive" ? origin.projectPath : undefined);
     }
     const projectPath = paths.get(id);
     return projectPath ? { ...item, projectPath } : item;
   });
+  return { items: projected, missingOriginIds };
 }
 
 /** Group artifacts for the global library page by session or project, preserving recency order. */

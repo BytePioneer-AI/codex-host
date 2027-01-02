@@ -27,7 +27,6 @@ import {
   type GroupCreateMemberInput,
   type GroupInteractionQuestionAnswer,
   type GroupMember,
-  type GroupMemberInteractionEntry,
   type GroupMessage,
   type GroupMessageScheduleMeta,
   type GroupPendingWake,
@@ -130,7 +129,14 @@ import {
   runLockedWithBackgroundLocalSteers,
   tryGroupSteer,
 } from "./group-steer.js";
-import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
+import {
+  authorizeGroupQuestionSteer,
+  buildGroupQuestionAnswerWriteback,
+  clearGroupSteerReceiptsForThread,
+  consumeStickyQuestionSteers,
+  listGroupMemberInteractions,
+  respondGroupMemberInteraction,
+} from "./group-interactions.js";
 import {
   readGroupAttachmentImage,
   storeGroupGeneratedImages,
@@ -229,6 +235,8 @@ export type GroupRoomStore = Pick<
   | "writeGroupMemory"
 >;
 
+import type { NativeAsyncQuestionSteerHook } from "./native-async-questions.js";
+
 export interface GroupMemberInteractionsAccess {
   epoch(): string;
   listForThread(
@@ -239,6 +247,7 @@ export interface GroupMemberInteractionsAccess {
     readonly requestId: string | number;
     readonly epoch: string;
     readonly result: unknown;
+    readonly onBeforeSteer?: NativeAsyncQuestionSteerHook | undefined;
   }): Promise<{ readonly resolved: boolean }>;
 }
 
@@ -423,6 +432,7 @@ export class GroupRoomHost {
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
+  readonly #stickySteerReceipts = new Map<string, GroupSteerReceipts>();
   readonly #recentRemoteTurns = new Map<string, StickyReplyTarget>();
   readonly #recordedQuestionAnswers = new Set<string>();
   readonly #lastGroupWakeAtMs = new Map<string, number>();
@@ -505,6 +515,7 @@ export class GroupRoomHost {
     this.#pending.clear();
     this.#flights.clear();
     this.#stickyReplies.clear();
+    this.#stickySteerReceipts.clear();
     this.#recentRemoteTurns.clear();
     this.#recordedQuestionAnswers.clear();
     this.#lastGroupWakeAtMs.clear();
@@ -602,6 +613,7 @@ export class GroupRoomHost {
 
   #detachStickyState(threadId: string): void {
     this.#stickyReplies.delete(threadId);
+    clearGroupSteerReceiptsForThread(this.#stickySteerReceipts, threadId);
     this.#recentRemoteTurns.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
     this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
@@ -655,6 +667,7 @@ export class GroupRoomHost {
   forgetThread(threadId: string): void {
     if (this.#closed) return;
     this.#stickyReplies.delete(threadId);
+    clearGroupSteerReceiptsForThread(this.#stickySteerReceipts, threadId);
     this.#recentRemoteTurns.delete(threadId);
     this.#lastGroupWakeAtMs.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
@@ -680,6 +693,7 @@ export class GroupRoomHost {
     if (existing !== undefined) {
       if (existing.roomId !== roomId || existing.memberId !== memberId) return;
       this.#stickyReplies.delete(threadId);
+      clearGroupSteerReceiptsForThread(this.#stickySteerReceipts, threadId);
     }
     this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
   }
@@ -692,6 +706,7 @@ export class GroupRoomHost {
     for (const [threadId, target] of this.#stickyReplies) {
       if (target.roomId === roomId) {
         this.#stickyReplies.delete(threadId);
+        clearGroupSteerReceiptsForThread(this.#stickySteerReceipts, threadId);
         this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
       }
     }
@@ -1311,57 +1326,38 @@ export class GroupRoomHost {
     });
   }
 
-  async listInteractions(
-    input: GroupsListInteractionsParams,
-  ): Promise<GroupsListInteractionsResult> {
-    const room = await this.#room(input.roomId);
-    const access = this.options.memberInteractions;
-    if (!access) return { roomId: room.roomId, interactions: [] };
-    const epoch = access.epoch();
-    const interactions: GroupMemberInteractionEntry[] = [];
-    for (const member of room.members) {
-      if (member.status === "removed" || member.hostId !== undefined) continue;
-      const pending = await access.listForThread(member.threadId);
-      for (const interaction of pending) {
-        interactions.push({
-          memberId: member.memberId,
-          threadId: member.threadId,
-          epoch,
-          interaction,
-        });
-      }
-    }
-    return { roomId: room.roomId, interactions };
+  async listInteractions(i: GroupsListInteractionsParams): Promise<GroupsListInteractionsResult> {
+    return listGroupMemberInteractions(await this.#room(i.roomId), this.options.memberInteractions);
   }
-
   async respondInteraction(
     input: GroupsRespondInteractionParams,
   ): Promise<GroupsRespondInteractionResult> {
-    const room = await this.#room(input.roomId);
-    const member = room.members.find(
-      (candidate) => candidate.memberId === input.memberId && candidate.status !== "removed",
-    );
-    if (!member) {
-      throw invalid("Target member is not an active seat in this Group Room");
-    }
-    if (member.hostId !== undefined) {
-      throw new DelegationControlError(
-        "UNSUPPORTED",
-        "Remote member interactions must be answered via their Peer host",
-      );
-    }
-    const access = this.options.memberInteractions;
-    if (!access) {
-      throw new DelegationControlError(
-        "UNSUPPORTED",
-        "Group interaction responses are unavailable on this Host",
-      );
-    }
-    return access.respondForThread({
-      threadId: member.threadId,
-      requestId: input.requestId,
-      epoch: input.epoch,
-      result: input.result,
+    return respondGroupMemberInteraction({
+      room: await this.#room(input.roomId),
+      request: input,
+      access: this.options.memberInteractions,
+      invalidError: invalid,
+      unsupportedError: (msg) => new DelegationControlError("UNSUPPORTED", msg),
+      authorizeSteer: (roomId, memberId, threadKey, { turnId, text }) =>
+        authorizeGroupQuestionSteer({
+          closed: this.#closed,
+          stopping: this.#stoppingRooms.has(roomId),
+          roomId,
+          memberId,
+          threadKey,
+          turnId,
+          text,
+          flight: this.#flights.get(threadKey),
+          stopGeneration: this.#stopGeneration(roomId),
+          bindingGeneration: this.#memberBindingGeneration(roomId, memberId),
+          detached: this.#detachedStickyThreads.has(threadKey),
+          explicitSticky: this.#validExplicitStickyTarget(threadKey),
+          hasStickyEntry: this.#stickyReplies.has(threadKey),
+          compactionIndexLoaded: this.#compactionIndexLoaded,
+          memberRooms: this.#memberRoomsByThread.get(threadKey),
+          stickyReceipts: this.#stickySteerReceipts,
+          maxStickyReceipts: MAX_STICKY_REPLIES,
+        }),
     });
   }
 
@@ -4907,6 +4903,7 @@ export class GroupRoomHost {
       : undefined;
     const status = details?.status;
     if (status !== undefined && status !== "completed") {
+      this.#stickySteerReceipts.delete(dedupeKey);
       this.#clearCliPostedWithoutTurnForThread(threadId);
       if (wasPending) {
         if (explicitTarget) {
@@ -4924,6 +4921,7 @@ export class GroupRoomHost {
       return false;
     }
     if (rawTarget !== undefined && explicitTarget === undefined) {
+      this.#stickySteerReceipts.delete(dedupeKey);
       this.#clearCliPostedWithoutTurnForThread(threadId);
       if (wasPending && !options?.forceNotifyPending) {
         this.#recordTurnNotification(threadId, turnId, undefined, false);
@@ -5110,7 +5108,9 @@ export class GroupRoomHost {
       emit(target.roomId, false);
       return;
     }
-    const raw = await finalText();
+    const raw = await finalText(
+      await consumeStickyQuestionSteers(this.#stickySteerReceipts, threadTurnKey(threadId, turnId)),
+    );
     const content = typeof raw === "string" ? raw : raw?.text;
     if (this.#closed) return;
     const outcome = await runLockedWithBackgroundLocalSteers(

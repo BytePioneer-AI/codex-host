@@ -1,11 +1,17 @@
 import type { HostQuestionInteraction, HostQuestionResponse } from "@codexhost/harness-adapter";
 import type { JsonObject } from "@codexhost/protocol-core";
-import type {
-  ClientInteraction,
-  GroupInteractionAnswer,
-  GroupInteractionQuestionAnswer,
-  GroupMemberId,
+import {
+  groupMemberThreadKey,
+  type ClientInteraction,
+  type GroupInteractionAnswer,
+  type GroupInteractionQuestionAnswer,
+  type GroupMember,
+  type GroupMemberId,
+  type GroupMemberInteractionEntry,
+  type GroupRoom,
+  type GroupsListInteractionsResult,
 } from "@codexhost/shared-contracts";
+import { GroupSteerReceipts } from "./group-steer.js";
 
 const MAX_QUESTION_PROMPT_CHARS = 160;
 const MAX_RECEIPT_MEMBER_NAME_LEN = 128;
@@ -294,4 +300,189 @@ export function projectNativeRequestUserInputToClientInteraction(input: {
       params,
     },
   };
+}
+
+/** List pending interactions across active local members in a Group Room. */
+export async function listGroupMemberInteractions(
+  room: GroupRoom,
+  access:
+    | {
+        epoch(): string;
+        listForThread(
+          threadId: GroupMember["threadId"],
+        ): Promise<readonly ClientInteraction[]> | readonly ClientInteraction[];
+      }
+    | undefined,
+): Promise<GroupsListInteractionsResult> {
+  if (!access) return { roomId: room.roomId, interactions: [] };
+  const epoch = access.epoch();
+  const interactions: GroupMemberInteractionEntry[] = [];
+  for (const member of room.members) {
+    if (member.status === "removed" || member.hostId !== undefined) continue;
+    const pending = await access.listForThread(member.threadId);
+    for (const interaction of pending) {
+      interactions.push({
+        memberId: member.memberId,
+        threadId: member.threadId,
+        epoch,
+        interaction,
+      });
+    }
+  }
+  return { roomId: room.roomId, interactions };
+}
+
+export interface GroupQuestionSteerAuthInput {
+  readonly closed: boolean;
+  readonly stopping: boolean;
+  readonly roomId: string;
+  readonly memberId: string;
+  readonly threadKey: string;
+  readonly turnId: string;
+  readonly text: string;
+  readonly flight?:
+    | {
+        readonly wake: { readonly roomId: string; readonly memberId: string };
+        readonly turnId?: string | undefined;
+        readonly completing?: boolean | undefined;
+        readonly steered?: boolean | undefined;
+        readonly interrupted?: boolean | undefined;
+        readonly stopGeneration: number;
+        readonly bindingGeneration: number;
+        steering?: GroupSteerReceipts | undefined;
+      }
+    | undefined;
+  readonly stopGeneration: number;
+  readonly bindingGeneration: number;
+  readonly detached: boolean;
+  readonly explicitSticky?: { readonly roomId: string; readonly memberId: string } | undefined;
+  readonly hasStickyEntry: boolean;
+  readonly compactionIndexLoaded: boolean;
+  readonly memberRooms?: ReadonlySet<string> | undefined;
+  readonly stickyReceipts: Map<string, GroupSteerReceipts>;
+  readonly maxStickyReceipts: number;
+}
+
+/**
+ * Authorize a group-room async question reply sent via `turn/steer` for an active Flight
+ * or currently bound sticky Turn. Withdraws the input if native delivery fails or is rejected.
+ */
+export function authorizeGroupQuestionSteer(
+  input: GroupQuestionSteerAuthInput,
+): ((confirmed: boolean) => void) | undefined {
+  if (input.closed || input.stopping) return undefined;
+  const { flight } = input;
+  if (flight) {
+    if (
+      flight.turnId !== input.turnId ||
+      flight.completing ||
+      flight.steered ||
+      flight.interrupted ||
+      flight.wake.roomId !== input.roomId ||
+      flight.wake.memberId !== input.memberId ||
+      input.stopGeneration !== flight.stopGeneration ||
+      input.bindingGeneration !== flight.bindingGeneration
+    ) {
+      return undefined;
+    }
+    return (flight.steering ??= new GroupSteerReceipts()).reserveExternalInput(input.text);
+  }
+  if (input.detached) return undefined;
+  const ownsSticky =
+    input.explicitSticky !== undefined
+      ? input.explicitSticky.roomId === input.roomId &&
+        input.explicitSticky.memberId === input.memberId
+      : !input.hasStickyEntry &&
+        input.compactionIndexLoaded &&
+        input.memberRooms?.size === 1 &&
+        input.memberRooms.has(input.roomId);
+  if (!ownsSticky) return undefined;
+  const key = `${input.threadKey}\0${input.turnId}`;
+  let receipts = input.stickyReceipts.get(key);
+  if (!receipts) {
+    receipts = new GroupSteerReceipts();
+    input.stickyReceipts.set(key, receipts);
+    while (input.stickyReceipts.size > input.maxStickyReceipts) {
+      const oldest = input.stickyReceipts.keys().next().value;
+      if (oldest === undefined) break;
+      input.stickyReceipts.delete(oldest);
+    }
+  }
+  return receipts.reserveExternalInput(input.text);
+}
+
+/** Remove all pending/confirmed sticky steer receipts belonging to `threadId`. */
+export function clearGroupSteerReceiptsForThread(
+  receipts: Map<string, GroupSteerReceipts>,
+  threadId: string,
+): void {
+  const prefix = `${threadId}\0`;
+  for (const key of receipts.keys()) {
+    if (key.startsWith(prefix)) receipts.delete(key);
+  }
+}
+
+/** Consume group-authorized sticky `turn/steer` inputs for a completed sticky Turn. */
+export async function consumeStickyQuestionSteers(
+  receipts: Map<string, GroupSteerReceipts>,
+  key: string,
+): Promise<readonly string[] | undefined> {
+  const confirmed = await receipts.get(key)?.confirmed();
+  receipts.delete(key);
+  return confirmed;
+}
+
+/** Validate a local group interaction target and submit the answer with steer authorization. */
+export function respondGroupMemberInteraction(input: {
+  readonly room: GroupRoom;
+  readonly request: {
+    readonly memberId: string;
+    readonly requestId: string | number;
+    readonly epoch: string;
+    readonly result: unknown;
+  };
+  readonly access:
+    | {
+        respondForThread(params: {
+          readonly threadId: GroupMember["threadId"];
+          readonly requestId: string | number;
+          readonly epoch: string;
+          readonly result: unknown;
+          readonly onBeforeSteer?:
+            | ((delivery: {
+                readonly threadId: string;
+                readonly turnId: string;
+                readonly text: string;
+              }) => ((confirmed: boolean) => void) | void)
+            | undefined;
+        }): Promise<{ readonly resolved: boolean }>;
+      }
+    | undefined;
+  readonly invalidError: (message: string) => Error;
+  readonly unsupportedError: (message: string) => Error;
+  readonly authorizeSteer: (
+    roomId: string,
+    memberId: string,
+    threadKey: string,
+    delivery: { readonly turnId: string; readonly text: string },
+  ) => ((confirmed: boolean) => void) | undefined;
+}): Promise<{ readonly resolved: boolean }> {
+  const { request } = input;
+  const member = input.room.members.find(
+    (candidate) => candidate.memberId === request.memberId && candidate.status !== "removed",
+  );
+  if (!member) throw input.invalidError("Target member is not an active seat in this Group Room");
+  if (member.hostId !== undefined)
+    throw input.unsupportedError("Remote member interactions must be answered via their Peer host");
+  if (!input.access)
+    throw input.unsupportedError("Group interaction responses are unavailable on this Host");
+  const threadKey = groupMemberThreadKey(member.hostId, member.threadId);
+  return input.access.respondForThread({
+    threadId: member.threadId,
+    requestId: request.requestId,
+    epoch: request.epoch,
+    result: request.result,
+    onBeforeSteer: (delivery) =>
+      input.authorizeSteer(input.room.roomId, member.memberId, threadKey, delivery),
+  });
 }

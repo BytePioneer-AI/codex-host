@@ -6305,7 +6305,7 @@ export class AppServerHost {
     return {
       epoch: () => this.clientEvents.epoch,
       listForThread: (threadId) => this.#listLocalMemberInteractions(threadId),
-      respondForThread: async ({ threadId, requestId, epoch, result }) => {
+      respondForThread: async ({ threadId, requestId, epoch, result, onBeforeSteer }) => {
         if (epoch !== this.clientEvents.epoch) {
           throw new DelegationControlError(
             "INVALID_ARGUMENT",
@@ -6325,12 +6325,11 @@ export class AppServerHost {
           isHostQuestionRequestId(requestId)
         ) {
           try {
-            return await this.#client.respondClient({
-              threadId,
-              requestId,
-              epoch,
-              result: parsedResult as Record<string, unknown>,
-            });
+            const respond = () =>
+              this.#client.respondClient({ threadId, requestId, epoch, result: parsedResult });
+            return await (onBeforeSteer
+              ? this.#asyncQuestions.runWithSteerHook(onBeforeSteer, respond)
+              : respond());
           } catch (error) {
             if (error instanceof DelegationControlError) throw error;
             throw new DelegationControlError("INVALID_ARGUMENT", errorMessage(error));
@@ -6373,6 +6372,7 @@ export class AppServerHost {
                       },
                     };
               },
+              onBeforeSteer ? { onBeforeSteer } : undefined,
             );
           } catch (error) {
             if (error instanceof DelegationControlError) throw error;

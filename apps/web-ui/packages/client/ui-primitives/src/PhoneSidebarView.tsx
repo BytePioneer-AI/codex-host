@@ -20,6 +20,11 @@ const PhoneSidebarContext = createContext<{
   backLabel: string;
   readonly open: boolean;
   close: () => void;
+  /**
+   * Close, and run `work` once the slide is on screen. Rendering the next page in the same task
+   * as the tap would hold the drawer still until that render finishes.
+   */
+  closeThen: (work: () => void) => void;
   enterView: () => () => void;
   returnFocus: MutableRefObject<HTMLElement | null>;
 } | null>(null);
@@ -31,6 +36,7 @@ export function PhoneSidebarProvider({
   backLabel,
   open,
   close,
+  closeThen,
   enterView,
   children,
 }: {
@@ -38,6 +44,7 @@ export function PhoneSidebarProvider({
   backLabel: string;
   open: boolean;
   close: () => void;
+  closeThen: (work: () => void) => void;
   enterView: () => () => void;
   children: ReactNode;
 }) {
@@ -59,10 +66,11 @@ export function PhoneSidebarProvider({
               return openRef.current;
             },
             close,
+            closeThen,
             enterView,
             returnFocus,
           },
-    [target, backLabel, close, enterView],
+    [target, backLabel, close, closeThen, enterView],
   );
   return (
     <PhoneSidebarContext.Provider value={value}>

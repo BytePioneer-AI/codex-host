@@ -176,8 +176,9 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           : null;
 
   const openRoom = (): void => {
-    phoneSidebar?.close();
-    groupStore.openRoom(room.roomId);
+    const open = (): void => groupStore.openRoom(room.roomId);
+    if (phoneSidebar === null) open();
+    else phoneSidebar.closeThen(open);
   };
 
   const toggleExpand = (event: React.SyntheticEvent): void => {

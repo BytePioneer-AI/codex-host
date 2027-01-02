@@ -125,8 +125,9 @@ export const GroupSidebarMemberRows = memo(function GroupSidebarMemberRows({
     onCollapse();
   };
   const openThread = (threadId: string): void => {
-    phoneSidebar?.close();
-    groupStore.jumpToMemberThread(room.roomId, threadId);
+    const open = (): void => groupStore.jumpToMemberThread(room.roomId, threadId);
+    if (phoneSidebar === null) open();
+    else phoneSidebar.closeThen(open);
   };
   const onActivate = (
     event: ReactKeyboardEvent<HTMLElement>,

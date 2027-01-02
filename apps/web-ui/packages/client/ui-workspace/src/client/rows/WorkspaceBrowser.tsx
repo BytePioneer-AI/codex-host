@@ -1434,8 +1434,8 @@ function SessionTree({
                     icon: <UiIcon icon={PenNewSquareIcon} size={14} />,
                     onActivate: () => {
                       setGroupExpanded(group.key, true);
-                      phoneSidebar?.close();
-                      startSession();
+                      if (phoneSidebar === null) startSession();
+                      else phoneSidebar.closeThen(startSession);
                     },
                   }
                 : undefined
@@ -1463,8 +1463,9 @@ function SessionTree({
               if (group.workspaceId !== undefined) {
                 // Preserve even the implicit default against current-session auto-expansion.
                 setGroupExpanded(group.key, group.expanded);
-                phoneSidebar?.close();
-                startSession(group.workspaceId);
+                const start = (): void => startSession(group.workspaceId);
+                if (phoneSidebar === null) start();
+                else phoneSidebar.closeThen(start);
               }
             }}
             drag={projectAccess === "guest" ? undefined : workspaceDragProps}
@@ -2498,15 +2499,18 @@ function WorkspaceBrowserContent({
         deps.notifyArchivedNotOpenable();
         return;
       }
-      deps.threadView.selectSidebarRow(sessionId);
-      deps.acknowledgeCompletionsRead([sessionId]);
-      if (options?.split !== true) phoneSidebar?.close();
-      const result = deps.open(sessionId, options);
-      setPendingSelected(
-        result === "pending" && options?.split !== true && phoneSidebar === null
-          ? { id: sessionId }
-          : undefined,
-      );
+      const openRow = (): void => {
+        deps.threadView.selectSidebarRow(sessionId);
+        deps.acknowledgeCompletionsRead([sessionId]);
+        const result = deps.open(sessionId, options);
+        setPendingSelected(
+          result === "pending" && options?.split !== true && phoneSidebar === null
+            ? { id: sessionId }
+            : undefined,
+        );
+      };
+      if (options?.split === true || phoneSidebar === null) openRow();
+      else phoneSidebar.closeThen(openRow);
     },
     [phoneSidebar],
   );
@@ -2521,15 +2525,15 @@ function WorkspaceBrowserContent({
         deps.notifyArchivedNotOpenable();
         return;
       }
-      deps.threadView.selectSidebarRow(sessionId);
-      deps.acknowledgeCompletionsRead([sessionId]);
-      setPendingSelected(undefined);
-      phoneSidebar?.close();
-      if (deps.openGroupMemberThread !== undefined) {
-        deps.openGroupMemberThread(roomId, sessionId);
-      } else {
-        deps.open(sessionId, options);
-      }
+      const openRow = (): void => {
+        deps.threadView.selectSidebarRow(sessionId);
+        deps.acknowledgeCompletionsRead([sessionId]);
+        setPendingSelected(undefined);
+        if (deps.openGroupMemberThread !== undefined) deps.openGroupMemberThread(roomId, sessionId);
+        else deps.open(sessionId, options);
+      };
+      if (phoneSidebar === null) openRow();
+      else phoneSidebar.closeThen(openRow);
     },
     [guardedOpen, phoneSidebar],
   );
@@ -3111,8 +3115,9 @@ function WorkspaceBrowserContent({
       canManageThreadSections
         ? (sectionId: string): void => {
             actions.setSectionExpanded(`native-section:${sectionId}`, true);
-            phoneSidebar?.close();
-            guardedStartSession(undefined, { sectionId });
+            const start = (): void => guardedStartSession(undefined, { sectionId });
+            if (phoneSidebar === null) start();
+            else phoneSidebar.closeThen(start);
           }
         : undefined,
     [actions, canManageThreadSections, guardedStartSession, phoneSidebar],

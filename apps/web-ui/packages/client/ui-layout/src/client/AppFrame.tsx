@@ -46,6 +46,7 @@ import {
 import { shouldUsePhoneDrawer, useTouchDrawerEnvironment } from "./phone-mode.ts";
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
+import { handOffPhonePage } from "./phone-page-handoff.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
 import {
   createPhoneStageCoordinator,
@@ -324,7 +325,22 @@ export function AppFrame({
     [actions, narrow],
   );
   const closePhoneSidebar = useCallback(() => setPhoneOpen(false), [setPhoneOpen]);
-  const { present: drawerPresent } = usePhoneDrawerMotion(
+  const pendingPage = useRef<(() => void) | null>(null);
+  const closePhoneSidebarThen = useCallback(
+    (work: () => void) => {
+      // A second tap lands after the first one's page, never instead of it.
+      pendingPage.current?.();
+      if (sidebarCollapsedRef.current) return work();
+      closePhoneSidebar();
+      const page = stageRef.current?.querySelector<HTMLElement>("[data-layout-center-col]");
+      pendingPage.current = handOffPhonePage(page ?? null, () => {
+        pendingPage.current = null;
+        work();
+      });
+    },
+    [closePhoneSidebar],
+  );
+  const { present: drawerPresent, whenSettled } = usePhoneDrawerMotion(
     frameRef,
     drawerRef,
     stageRef,
@@ -341,7 +357,13 @@ export function AppFrame({
       drawerBodyRef.current.inert = phone && !leftDrawerOpen && !drawerPresent;
     if (!phone && drawerContentRef.current) drawerContentRef.current.inert = false;
   }, [leftDrawerOpen, drawerPresent, phone]);
-  useModalLayer(drawerRef, leftDrawerOpen && phoneViewCount === 0, closePhoneSidebar, false);
+  useModalLayer(
+    drawerRef,
+    leftDrawerOpen && phoneViewCount === 0,
+    closePhoneSidebar,
+    false,
+    phone ? whenSettled : undefined,
+  );
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
   useEffect(() => {
     if (!isMainPanelDismissibleByEscape(activeMainPanelId)) return;
@@ -916,6 +938,7 @@ export function AppFrame({
       target={phone ? phoneViewTarget : null}
       open={drawerPresent}
       close={closePhoneSidebar}
+      closeThen={closePhoneSidebarThen}
       backLabel={t("back")}
       enterView={enterPhoneView}
     >

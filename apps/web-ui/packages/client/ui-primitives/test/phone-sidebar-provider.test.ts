@@ -69,6 +69,7 @@ describe("PhoneSidebarProvider context split", () => {
           backLabel: "Back",
           open,
           close,
+          closeThen: close,
           enterView,
         },
         stableChildren,

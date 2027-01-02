@@ -131,6 +131,10 @@ describe("SidebarRoot PanelRow toggle", () => {
           backLabel: "Back",
           open: true,
           close: closePhoneSidebar,
+          closeThen: (work: () => void) => {
+            closePhoneSidebar();
+            work();
+          },
           enterView: () => () => {},
         },
         createElement(SidebarRoot, {

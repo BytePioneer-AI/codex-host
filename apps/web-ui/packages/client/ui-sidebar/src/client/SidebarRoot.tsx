@@ -112,8 +112,8 @@ function PanelNavigationRow({
         aria-label={label}
         aria-current={active ? "page" : undefined}
         onClick={() => {
-          phoneSidebar?.close();
-          onClick();
+          if (phoneSidebar === null) onClick();
+          else phoneSidebar.closeThen(onClick);
         }}
       >
         <span className={css.panelGlyph} aria-hidden="true">

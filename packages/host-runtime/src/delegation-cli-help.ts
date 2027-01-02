@@ -62,7 +62,8 @@ Trigger one immediate manual run of a scheduled task.`,
   "schedule reset-binding": `usage: codexhost schedule reset-binding <scheduleId> [--format text|json|compact]
 Clear the reused Thread binding of a --target new schedule so the next run creates a fresh Thread.`,
 
-  "host list": `codexhost host list [--format json|compact|text]
+  "host list": `codexhost host list [--check | --format json|compact|text]
+单独使用 --check 只读检查 Runtime 连接，HTTP 超时 10 秒。只输出状态，不展示主机清单。
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
   "host info": `codexhost host info [--refresh true|false] [--format json|compact|text]
 Read this Host's environment, tools and workspace defaults. Cached observations expire after 60 seconds.`,
@@ -206,6 +207,7 @@ Output formats, errors and environment requirements: codexhost delegate --help.`
 export const DELEGATION_HELP = `usage:
   codexhost host list
   codexhost host info
+  codexhost host list --check
   codexhost project list
   codexhost thread file <thread> --path <file>
   codexhost harness list

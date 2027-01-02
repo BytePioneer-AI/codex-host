@@ -216,7 +216,10 @@ const BROWSER_MATCHERS: &[(&str, &[&str])] = &[
 
 fn classify_browser_executable(path: &Path) -> &'static str {
     let lower = path.to_string_lossy().to_ascii_lowercase();
-    let executable = lower.rsplit('/').next();
+    let executable = lower.rsplit(['/', '\\']).next();
+    if executable == Some("ego.exe") {
+        return "ego-lite";
+    }
     for &(id, patterns) in BROWSER_MATCHERS {
         if executable == Some(id) || patterns.iter().any(|pattern| lower.contains(pattern)) {
             return id;
@@ -499,6 +502,14 @@ mod chrome_host_tests {
 
     #[test]
     fn classifies_common_chromium_browsers() {
+        assert_eq!(
+            classify_browser_executable(Path::new(r"C:\Citro Labs\ego lite\Application\Ego.EXE")),
+            "ego-lite"
+        );
+        assert_eq!(
+            classify_browser_executable(Path::new(r"C:\ego lite\Application\ego-browser.exe")),
+            "unknown"
+        );
         assert_eq!(
             classify_browser_executable(Path::new(
                 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"

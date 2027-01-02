@@ -123,8 +123,15 @@ export class ChromeExtensionConnection {
     host: Packet,
     private readonly options: ChromeExtensionServerOptions,
   ) {
-    this.browserId = text(registration.browserId, text(host.hostBrowserId, "chrome"));
-    this.browserName = text(registration.browserName, resolveBrowserDisplayName(this.browserId));
+    // Ego Lite on Windows reports Chrome in the extension's user agent.
+    const reportedId = text(registration.browserId);
+    if (host.hostBrowserId === "ego-lite" && (!reportedId || reportedId === "chrome")) {
+      this.browserId = "ego-lite";
+      this.browserName = resolveBrowserDisplayName(this.browserId);
+    } else {
+      this.browserId = reportedId || text(host.hostBrowserId, "chrome");
+      this.browserName = text(registration.browserName, resolveBrowserDisplayName(this.browserId));
+    }
     this.browserVersion = text(registration.browserVersion);
     this.userAgent = text(registration.userAgent);
     this.profileName = text(registration.profileName, "Default");

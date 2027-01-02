@@ -303,7 +303,8 @@ export class NativeKeyboardFollower {
       this.shift(element, offsetAt(travel, motion.to));
       const animation = element.animate(
         offsets.map((offset) => ({ translate: translateY(offset) })),
-        { duration },
+        // Hold the first offset until the timeline reaches the new animation's start time.
+        { duration, fill: "backwards" },
       );
       // The timeline's own clock stands still between frames, up to a frame off.
       animation.startTime = now;

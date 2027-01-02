@@ -251,4 +251,118 @@ describe("registerWorkspaceDownloads", () => {
     expect(extEn.downloaded).toBe("Original image saved");
     expect(extEn.retry).toBe("Retry");
   });
+
+  test("aborts in-flight native mobile saveBlob when external AbortSignal fires during delayed writeChunk or finish", async () => {
+    const cleanups: Array<() => void> = [];
+    const fakeWin = {} as Window;
+    vi.stubGlobal("window", fakeWin);
+
+    const ctx = {
+      effect: vi.fn((fn: () => void | (() => void)) => {
+        const cleanup = fn();
+        if (typeof cleanup === "function") cleanups.push(cleanup);
+      }),
+      slots: {
+        inject: vi.fn(),
+        register: vi.fn(() => () => {}),
+      },
+      remote: {
+        session: {
+          workspacePathApplications: vi.fn(),
+          openWorkspacePath: vi.fn(),
+        },
+      },
+    } as unknown as ClientContext;
+
+    let releaseWriteChunk!: () => void;
+    let notifyWriteChunkStarted!: () => void;
+    const writeChunkStarted = new Promise<void>((resolve) => {
+      notifyWriteChunkStarted = resolve;
+    });
+    let releaseFinish!: () => void;
+    let notifyFinishStarted!: () => void;
+    const finishStarted = new Promise<void>((resolve) => {
+      notifyFinishStarted = resolve;
+    });
+    let delayWriteChunk = true;
+    const bridgeAbort = vi.fn(async () => undefined);
+    const bridgeFinish = vi.fn(async () => {
+      notifyFinishStarted();
+      await new Promise<void>((resolve) => {
+        releaseFinish = resolve;
+      });
+      return { destination: "share_sheet" as const };
+    });
+    const mobileBridge: MobileDownloadBridge = {
+      version: 1,
+      platform: "ios",
+      begin: vi.fn(async () => undefined),
+      writeChunk: vi.fn(async () => {
+        if (!delayWriteChunk) return;
+        notifyWriteChunkStarted();
+        await new Promise<void>((resolve) => {
+          releaseWriteChunk = resolve;
+        });
+      }),
+      finish: bridgeFinish,
+      open: vi.fn(async () => undefined),
+      abort: bridgeAbort,
+    };
+
+    const realManager = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge,
+    });
+
+    try {
+      const downloads = registerWorkspaceDownloads(ctx, "codexhostImport");
+      vi.spyOn(downloads, "load").mockResolvedValue(realManager);
+
+      // 1. External abort during delayed writeChunk cancels natively once, skips finish, marks tray cancelled, and detaches listener.
+      const controller = new AbortController();
+      const removeListenerSpy = vi.spyOn(controller.signal, "removeEventListener");
+      const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: "image/png" });
+      const pendingSave = saveExportedBlob(
+        { blob, fileName: "slow-native.png", mimeType: "image/png", signal: controller.signal },
+        { targetWindow: fakeWin },
+      );
+
+      await writeChunkStarted;
+      controller.abort();
+      releaseWriteChunk();
+
+      await expect(pendingSave).resolves.toBe("cancelled");
+      expect(bridgeAbort).toHaveBeenCalledTimes(1);
+      expect(bridgeFinish).not.toHaveBeenCalled();
+      expect(realManager.getSnapshot().items[0]?.phase).toBe("cancelled");
+      expect(removeListenerSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+
+      // 2. External abort arriving after finish has started still terminates tray state (never left in "downloading").
+      delayWriteChunk = false;
+      const finishController = new AbortController();
+      const removeFinishListenerSpy = vi.spyOn(finishController.signal, "removeEventListener");
+      const lateAbortSave = saveExportedBlob(
+        {
+          blob,
+          fileName: "late-abort.png",
+          mimeType: "image/png",
+          signal: finishController.signal,
+        },
+        { targetWindow: fakeWin },
+      );
+
+      await finishStarted;
+      finishController.abort();
+      releaseFinish();
+
+      await expect(lateAbortSave).resolves.toBe("cancelled");
+      expect(bridgeFinish).toHaveBeenCalledTimes(1);
+      expect(realManager.getSnapshot().items[0]?.phase).toBe("cancelled");
+      expect(removeFinishListenerSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+    } finally {
+      for (const cleanup of cleanups) cleanup();
+      realManager.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
 });

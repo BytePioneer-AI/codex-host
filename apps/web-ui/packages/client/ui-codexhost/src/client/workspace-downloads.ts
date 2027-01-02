@@ -630,6 +630,17 @@ export class WorkspaceDownloadManager {
       this.mobileAbortCallbacks.set(id, () => {
         aborted = true;
       });
+      const externalSignal = params.signal;
+      const onExternalAbort = (): void => {
+        this.cancel(id);
+      };
+      if (externalSignal !== undefined) {
+        if (externalSignal.aborted) {
+          onExternalAbort();
+        } else {
+          externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+        }
+      }
 
       try {
         const result = await streamBlobToMobileBridge(bridge, id, params.blob, {
@@ -656,7 +667,12 @@ export class WorkspaceDownloadManager {
             }));
           },
         });
-        if (controller.signal.aborted || aborted) return id;
+        if (controller.signal.aborted || aborted) {
+          if (this.state.items.find((entry) => entry.id === id)?.phase !== "cancelled") {
+            this.markCancelled(id, fileName);
+          }
+          return id;
+        }
         const destination: MobileDownloadDestination =
           result?.destination ?? (bridge.platform === "ios" ? "share_sheet" : "downloads");
         const canOpen =
@@ -683,6 +699,7 @@ export class WorkspaceDownloadManager {
         this.markFailed(id, "native", undefined, detail);
         throw error;
       } finally {
+        externalSignal?.removeEventListener("abort", onExternalAbort);
         if (this.abortControllers.get(id) === controller) this.abortControllers.delete(id);
         this.mobileAbortCallbacks.delete(id);
       }

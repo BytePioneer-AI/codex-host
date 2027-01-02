@@ -60,6 +60,7 @@ export function registerWorkspaceDownloads(
           blob,
           fileName,
           ...(mimeType !== undefined ? { mimeType } : {}),
+          ...(signal !== undefined ? { signal } : {}),
         });
         return resolveWorkspaceBlobSaveOutcome(
           manager.getSnapshot().items.find((entry) => entry.id === id),

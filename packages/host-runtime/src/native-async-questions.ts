@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import type { ClientInteraction } from "@codexhost/shared-contracts";
@@ -61,11 +62,26 @@ const keyOf = (threadId: string, questionId: string) => JSON.stringify([threadId
 const publicId = (prefix: string, pending: Pending) =>
   `${prefix}async:${keyOf(pending.threadId, pending.question.id)}`;
 
+export type NativeAsyncQuestionSteerHook = (delivery: {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly text: string;
+}) => ((confirmed: boolean) => void) | void;
+
+export interface NativeAsyncQuestionRespondOptions {
+  readonly onBeforeSteer?: NativeAsyncQuestionSteerHook | undefined;
+}
+
 /** Async questions are native messages, not server requests waiting for a tool result.
  * Keep only a volatile interaction projection; native history remains authoritative. */
 export class NativeAsyncQuestions {
   readonly #threads = new Map<string, ThreadQuestions>();
   readonly #unconfirmed = new Set<string>();
+  readonly #steerHook = new AsyncLocalStorage<NativeAsyncQuestionSteerHook>();
+
+  runWithSteerHook<T>(hook: NativeAsyncQuestionSteerHook, fn: () => T): T {
+    return this.#steerHook.run(hook, fn);
+  }
 
   #thread(threadId: string): ThreadQuestions {
     let thread = this.#threads.get(threadId);
@@ -403,6 +419,7 @@ export class NativeAsyncQuestions {
     result: JsonValue,
     prefix: string,
     request: (method: string, params: JsonObject) => Promise<NativeClientReply>,
+    options?: NativeAsyncQuestionRespondOptions,
   ): Promise<boolean> {
     const receiptKey = requestId.startsWith(`${prefix}async:`)
       ? requestId.slice(`${prefix}async:`.length)
@@ -491,27 +508,43 @@ export class NativeAsyncQuestions {
         answer: answer.answers[0],
       },
     ])}\n</send_user_message_question_reply>\n`;
-    const sent = await request(object(active) ? "turn/steer" : "turn/start", {
-      threadId,
-      ...(object(active) ? { expectedTurnId: active.id } : {}),
-      input: [{ type: "text", text, text_elements: [] }],
-      clientUserMessageId: randomUUID(),
-    });
-    if ("error" in sent) {
-      // Native validation and local pre-dispatch refusals (-32078) did not accept input;
-      // a refreshed card can be answered again. Transport/generation errors retain the claim.
-      if (sent.error.code === -32600 || sent.error.code === -32602 || sent.error.code === -32078) {
-        this.#unconfirmed.delete(key);
+    const steerHook = options?.onBeforeSteer ?? this.#steerHook.getStore();
+    const settleSteer =
+      object(active) && typeof active.id === "string"
+        ? steerHook?.({ threadId, turnId: active.id, text })
+        : undefined;
+    let steerConfirmed = false;
+    let sent: NativeClientReply;
+    try {
+      sent = await request(object(active) ? "turn/steer" : "turn/start", {
+        threadId,
+        ...(object(active) ? { expectedTurnId: active.id } : {}),
+        input: [{ type: "text", text, text_elements: [] }],
+        clientUserMessageId: randomUUID(),
+      });
+      if ("error" in sent) {
+        // Native validation and local pre-dispatch refusals (-32078) did not accept input;
+        // a refreshed card can be answered again. Transport/generation errors retain the claim.
+        if (
+          sent.error.code === -32600 ||
+          sent.error.code === -32602 ||
+          sent.error.code === -32078
+        ) {
+          this.#unconfirmed.delete(key);
+        }
+        throw new ClientChannelRequestError(sent.error.code, sent.error.message);
       }
-      throw new ClientChannelRequestError(sent.error.code, sent.error.message);
+      if (
+        !object(sent.result) ||
+        (object(active)
+          ? sent.result.turnId !== active.id
+          : !object(sent.result.turn) || typeof sent.result.turn.id !== "string")
+      )
+        throw new Error("Codex did not confirm the question reply; delivery outcome is unknown");
+      steerConfirmed = object(active);
+    } finally {
+      settleSteer?.(steerConfirmed);
     }
-    if (
-      !object(sent.result) ||
-      (object(active)
-        ? sent.result.turnId !== active.id
-        : !object(sent.result.turn) || typeof sent.result.turn.id !== "string")
-    )
-      throw new Error("Codex did not confirm the question reply; delivery outcome is unknown");
     const settledTurnId = object(active)
       ? String(active.id)
       : object(sent.result.turn) && typeof sent.result.turn.id === "string"

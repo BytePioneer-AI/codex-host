@@ -240,6 +240,18 @@ export class GroupSteerReceipts {
     return Promise.race([receipt, released.promise]);
   }
 
+  reserveExternalInput(text: string): (confirmed: boolean) => void {
+    const input = Promise.withResolvers<string | undefined>();
+    this.#inputs.add(input.promise);
+    let settled = false;
+    return (confirmed) => {
+      if (settled) return;
+      settled = true;
+      if (!confirmed) this.#inputs.delete(input.promise);
+      input.resolve(confirmed ? text : undefined);
+    };
+  }
+
   async confirmed(): Promise<readonly string[] | undefined> {
     const inputs = (await Promise.all(this.#inputs)).filter((text) => text !== undefined);
     return inputs.length ? inputs : undefined;

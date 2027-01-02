@@ -293,6 +293,37 @@ export function App() {
 });
 
 describe("buildArtifactWebSrcDoc offline React/JSX sandbox integration", () => {
+  it.each([
+    ["App.tsx", 'import "./Panel";', "Widget.tsx"],
+    ["index.html", '<script type="text/jsx">import "./Widget.tsx";</script>', "Widget.tsx"],
+    ["index.html", '<img src="./chart.png">', "chart.png"],
+    ["index.html", '<link rel="stylesheet" href="./css/theme.css">', "css/font.woff2"],
+    ["index.html", '<img src="small.png"><img src="large.png">', "byte limit"],
+  ])(
+    "rejects incomplete downloads but allows preview for %s with %s",
+    async (entryPath, source, reason) => {
+      setArtifactReactRuntimeSourceForTest("/* mock-runtime */");
+      const pack = (mountGeneration: number | null) =>
+        buildArtifactWebSrcDoc({
+          entryHtmlBytes: toBytes(source),
+          entryPath,
+          mountGeneration,
+          initialTheme: { colorScheme: "light", vars: {} },
+          readRelativeFile: async (path) => {
+            if (path === "Panel.tsx") return toBytes('import "./Widget.tsx";');
+            if (path === "css/theme.css") return toBytes("@font-face{src:url(./font.woff2)}");
+            if (path === "small.png") return new Uint8Array(1);
+            if (path === "large.png") return new Uint8Array(12 * 1024 * 1024);
+            throw new Error(`Incomplete web artifact asset: ${path}`);
+          },
+          signal: new AbortController().signal,
+        });
+
+      await expect(pack(null)).rejects.toThrow(reason);
+      expect(decodePackedSrcDocHtml(await pack(1))).toContain(ARTIFACT_WEB_FRAME_CHANNEL);
+    },
+  );
+
   it("bundles .tsx entry + relative modules into offline srcdoc with strict CSP, ErrorBoundary, and host bridge", async () => {
     setArtifactReactRuntimeSourceForTest("/* mock-offline-react-19-runtime */");
     const virtualFiles: Record<string, string> = {

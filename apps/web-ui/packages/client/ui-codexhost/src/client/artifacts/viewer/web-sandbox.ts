@@ -429,6 +429,7 @@ interface InlineMediaContext {
     signal: AbortSignal,
   ) => Promise<Uint8Array<ArrayBuffer>>;
   readonly signal: AbortSignal;
+  readonly standalone: boolean;
   readonly cache: Map<string, string | null>;
   remainingBytes: number;
 }
@@ -446,14 +447,14 @@ async function resolveAssetAsDataUrl(
   try {
     const bytes = await ctx.readRelativeFile(resolved, ctx.signal);
     if (bytes.byteLength > ctx.remainingBytes) {
-      ctx.cache.set(resolved, null);
-      return null;
+      throw new Error(`Web artifact media exceeds its byte limit: ${resolved}`);
     }
     ctx.remainingBytes -= bytes.byteLength;
     const dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
     ctx.cache.set(resolved, dataUrl);
     return dataUrl;
-  } catch {
+  } catch (error) {
+    if (ctx.standalone) throw error;
     ctx.cache.set(resolved, null);
     return null;
   }
@@ -547,27 +548,29 @@ export async function buildArtifactWebSrcDoc(options: {
   readonly signal: AbortSignal;
 }): Promise<string> {
   const decodedEntry = decodeText(options.entryHtmlBytes);
+  const reader = {
+    readRelativeFile: options.readRelativeFile,
+    signal: options.signal,
+    standalone: options.mountGeneration === null,
+  };
   let rawHtml = decodedEntry;
   if (isReactWebEntryPath(options.entryPath)) {
     const { buildArtifactReactHtml } = await import("./web-react-sandbox.ts");
     rawHtml = await buildArtifactReactHtml({
+      ...reader,
       entryCode: decodedEntry,
       entryPath: options.entryPath,
-      readRelativeFile: options.readRelativeFile,
-      signal: options.signal,
     });
   } else if (hasInlineJsxScript(decodedEntry)) {
     const { transformInlineJsxHtml } = await import("./web-react-sandbox.ts");
     rawHtml = await transformInlineJsxHtml({
+      ...reader,
       html: decodedEntry,
       entryPath: options.entryPath,
-      readRelativeFile: options.readRelativeFile,
-      signal: options.signal,
     });
   }
   const mediaCtx: InlineMediaContext = {
-    readRelativeFile: options.readRelativeFile,
-    signal: options.signal,
+    ...reader,
     cache: new Map(),
     remainingBytes: MAX_INLINE_MEDIA_TOTAL_BYTES,
   };

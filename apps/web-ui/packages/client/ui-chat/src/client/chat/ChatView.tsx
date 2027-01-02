@@ -352,6 +352,7 @@ export function ChatView({
         open: t("image.open"),
         loading: t("image.loading"),
         failed: t("image.failed"),
+        retry: t("image.retry"),
         dialog: t("image.dialog"),
         close: t("image.close"),
         annotator: {
@@ -775,7 +776,6 @@ export function ChatView({
       ...fileImages.labels,
       previous: t("image.previous"),
       next: t("image.next"),
-      retry: t("image.retry"),
     }),
     [fileImages.labels, t],
   );

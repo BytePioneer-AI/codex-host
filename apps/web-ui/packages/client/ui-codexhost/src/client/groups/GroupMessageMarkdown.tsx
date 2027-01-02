@@ -33,6 +33,7 @@ export interface GroupMarkdownImageLabels extends ImageLightboxLabels {
   readonly open: string;
   readonly loading: string;
   readonly failed: string;
+  readonly retry?: string;
 }
 import { isGroupAttachmentsEnabled, hasCustomGroupRpcTransport } from "./api.ts";
 import {

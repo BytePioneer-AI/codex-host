@@ -373,6 +373,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       open: t("markdown.image.open"),
       loading: t("markdown.image.loading"),
       failed: t("markdown.image.failed"),
+      retry: t("retry"),
       dialog: t("markdown.image.dialog"),
       close: t("markdown.image.close"),
       annotator: annotatorLabels,

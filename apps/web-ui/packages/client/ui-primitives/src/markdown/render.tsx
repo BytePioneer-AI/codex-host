@@ -18,7 +18,7 @@
  * may add node types this renderer has no mapping for.
  */
 
-import { Fragment, createElement, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, createElement, useCallback, useRef, useState } from "react";
 import type { Key, ReactNode } from "react";
 import clsx from "clsx";
 import type * as Md from "mdast";
@@ -56,7 +56,8 @@ import {
   isControlledSameOriginImageUrl,
   useControlledImagePreview,
 } from "../image-downsample/index.ts";
-import { StateDot } from "../StateDot.tsx";
+import { Button } from "../Button.tsx";
+import { InlineImageLoading, useInlineImage } from "../InlineImage.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
 
@@ -1135,7 +1136,7 @@ function LoadedMarkdownImage({
   preview: ReturnType<typeof useMarkdownDelegate>["fileImages"];
   standalone: boolean;
 }): ReactNode {
-  const [status, setStatus] = useState<"loading" | "ready" | "revealed" | "failed">("loading");
+  const [failed, setFailed] = useState(false);
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
   const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -1162,7 +1163,6 @@ function LoadedMarkdownImage({
       : controlledPreview.fallbackToDirect || thumbnailFailedSrc !== null
         ? effectiveSrc
         : undefined;
-  const observeImgDirectly = preview === undefined && !standalone;
   const observeRef = controlledPreview.observeRef;
   const attachButtonRef = useCallback(
     (node: HTMLButtonElement | null) => {
@@ -1171,87 +1171,51 @@ function LoadedMarkdownImage({
     },
     [observeRef],
   );
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const srcRef = useRef<string | undefined>(displaySrc);
-  srcRef.current = displaySrc;
-  const attachImgRef = useCallback(
-    (node: HTMLImageElement | null) => {
-      const prev = imgRef.current;
-      imgRef.current = node;
-      if (prev !== null && prev !== node) {
-        prev.removeAttribute("src");
-      }
-      if (node !== null && !node.hasAttribute("src") && srcRef.current !== undefined) {
-        node.src = srcRef.current;
-      }
-      if (observeImgDirectly) {
-        observeRef(node);
-      }
-    },
-    [observeImgDirectly, observeRef],
-  );
+  const retry = () => {
+    setThumbnailFailedSrc(null);
+    setRetryLoad(nextImageLoad());
+    setFailed(false);
+  };
+  const { imgRef, ref, loading, className } = useInlineImage(displaySrc, () => {
+    if (useThumbnailUrl && controlledPreview.url !== undefined) {
+      setThumbnailFailedSrc(controlledPreview.url);
+    } else if (cacheBustable && retryLoad === undefined && !/^(?:data|blob):/iu.test(src)) {
+      retry();
+    } else {
+      setFailed(true);
+    }
+  });
   const close = useCallback(() => {
     setOpen(false);
   }, []);
-  useLayoutEffect(() => {
-    const el = imgRef.current;
-    if (el !== null && displaySrc !== undefined && el.complete && el.naturalWidth > 0) {
-      setStatus("ready");
-    }
-  }, [displaySrc]);
-  if (status === "failed")
+  if (failed)
     return (
       <span className={css.imageAlt}>
         {preview === undefined ? "" : `${preview.labels.failed} · `}
         {alt || destination}
+        {preview?.labels.retry && (
+          <Button variant="outline" className={css.imageRetry} onClick={retry}>
+            {preview.labels.retry}
+          </Button>
+        )}
       </span>
     );
-  const loading = status === "loading";
-  const framed = preview !== undefined || standalone;
   const img = (
     <img
-      ref={attachImgRef}
-      className={clsx(
-        css.image,
-        framed && loading && css.imageLoading,
-        status === "revealed" && css.imageReveal,
-      )}
+      key={displaySrc}
+      ref={ref}
+      className={clsx(css.image, className)}
       src={displaySrc}
       alt={alt}
-      onLoad={(event) => {
-        if (imgRef.current !== event.currentTarget) return;
-        setStatus((current) => (current === "loading" ? "revealed" : current));
-      }}
-      onError={(event) => {
-        if (imgRef.current !== event.currentTarget) return;
-        if (useThumbnailUrl && controlledPreview.url !== undefined) {
-          setThumbnailFailedSrc(controlledPreview.url);
-          return;
-        }
-        if (cacheBustable && retryLoad === undefined) {
-          const load = nextImageLoad();
-          if (freshImageUrl(src, load) !== effectiveSrc) {
-            setThumbnailFailedSrc(null);
-            setRetryLoad(load);
-            return;
-          }
-        }
-        setStatus("failed");
-      }}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
     />
   );
-  const placeholder =
-    framed && loading ? (
-      <span className={css.imagePlaceholder} role="status" aria-live="polite">
-        <StateDot state="ongoing" size={16} inheritColor />
-        {preview !== undefined && <span>{preview.labels.loading}</span>}
-      </span>
-    ) : null;
+  const placeholder = loading && (
+    <InlineImageLoading label={preview?.labels.loading ?? alt} compact={preview === undefined} />
+  );
   if (preview === undefined) {
-    if (!standalone) return img;
     return (
       <span
         ref={observeRef}

@@ -129,6 +129,51 @@
   padding: 0 20px;
 }
 
+.imageFrame {
+  position: relative;
+  width: 100%;
+}
+
+.imageFrame[data-pending] {
+  min-height: 180px;
+  aspect-ratio: 16 / 9;
+  max-height: var(--dsh-compare-side-max-height, 360px);
+  overflow: hidden;
+  background: color-mix(in srgb, var(--dsw-alias-bg-skeleton) 48%, var(--dsw-alias-bg-layer-1));
+}
+
+/* A clipped layer can be any width, including zero. Both retries stay reachable. */
+.swipeOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.swipeStatus {
+  position: absolute;
+  top: 50%;
+  left: 25%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: max-content;
+  min-width: 44px;
+  max-width: calc(50% - 32px);
+  min-height: 44px;
+}
+
+.swipeStatus[data-side="right"] {
+  left: 75%;
+}
+
+.swipeStatus > [role="status"] {
+  margin: auto;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--dsw-radius-pill);
+}
+
 .previewImage {
   display: block;
   width: 100%;
@@ -146,13 +191,27 @@
   justify-content: center;
   gap: 6px;
   width: 100%;
-  height: 100%;
-  min-height: 140px;
-  padding: 16px;
-  background: var(--dsw-alias-bg-module-platform);
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxs-12);
   text-align: center;
+}
+
+.imageFrame > .imageFallback {
+  position: absolute;
+  inset: 0;
+}
+
+.swipeStatus .imageFallback {
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.imageRetry {
+  pointer-events: auto;
+  min-width: 44px;
+  min-height: 44px;
 }
 
 /* ==================== Option List (Swipe / Flip / Mobile) ==================== */

@@ -50,6 +50,7 @@ import {
   compactToolName,
   displayPath,
   isAntigravityFileMutatingTool,
+  replayedNativeFileChange,
   synthesizeAntigravityCommand,
 } from "./tool-projection.js";
 
@@ -389,6 +390,7 @@ export interface AntigravityToolTrackerOptions {
   turnId: HostTurnId;
   cwd: string;
   outputLimit?: number;
+  replayNativeFileChanges?: boolean;
   parentConfiguration?: SubagentConfiguration;
   emit: (event: HostEvent) => void;
   onSubagentSpawned?: (subagentId: string, item: HostItemSnapshot) => void;
@@ -881,6 +883,10 @@ export class AntigravityToolTracker {
         update: { type: "subagents.replace", subagents: state.item.subagents },
       });
     if (!state.deferSteps) this.#diff(state, tool.content, limit);
+    if (this.options.replayNativeFileChanges && tool.status === "completed" && !state.diffItem) {
+      const change = replayedNativeFileChange(name, args, this.options.cwd, limit);
+      if (change) this.#setDiff(state, [change]);
+    }
     if (terminal) this.#complete(state, outcome);
   }
 
@@ -912,7 +918,11 @@ export class AntigravityToolTracker {
         },
       ];
     });
-    if (!changes.length) return;
+    this.#setDiff(state, changes);
+  }
+
+  #setDiff(state: ToolState, changes: HostFileChange[]): void {
+    if (!changes.length || !state.item) return;
     const previous = state.diffItem;
     const byPath = new Map(previous?.changes.map((change) => [change.path, change]));
     for (const change of changes) byPath.set(change.path, change);
@@ -1094,6 +1104,7 @@ export function projectReplayedEventsToTurns(params: {
     const tracker = new AntigravityToolTracker({
       turnId,
       cwd: params.cwd,
+      replayNativeFileChanges: true,
       ...(params.outputLimit !== undefined ? { outputLimit: params.outputLimit } : {}),
       emit(event) {
         if (event.type === "item.started") {

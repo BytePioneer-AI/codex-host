@@ -2,10 +2,12 @@ import path from "node:path";
 
 import type {
   HostCommandExecutionItem,
+  HostFileChange,
   HostItem,
   HostToolExecutionItem,
 } from "@codexhost/harness-adapter";
 import type { HostItemId, JsonValue } from "@codexhost/shared-contracts";
+import { createTwoFilesPatch, formatPatch, structuredPatch } from "diff";
 
 interface AntigravityToolStep {
   conversation_id?: string;
@@ -78,6 +80,59 @@ function unwrapParameters(value: unknown): Record<string, unknown> | null {
   }
   if (isRecord(value)) return value;
   return null;
+}
+
+/** SQLite history stores native edit parameters rather than ACP diff snapshots. */
+export function replayedNativeFileChange(
+  name: string,
+  parameters: unknown,
+  cwd: string,
+  limit: number,
+): HostFileChange | undefined {
+  if (name !== "write_file" && name !== "edit_file") return undefined;
+  const args = unwrapParameters(parameters);
+  if (!args || typeof args.Path !== "string") return undefined;
+  const file = displayPath(args.Path, cwd)?.path;
+  if (!file) return undefined;
+
+  const kind =
+    name === "write_file" && args.Overwrite !== true && args.Append !== true ? "add" : "update";
+  let patch: string;
+  if (name === "write_file") {
+    if (typeof args.Content !== "string") return undefined;
+    // For overwrite/append, only the new fragment is available, not the old
+    // file or proof of prior existence. Do not infer removals or a new file.
+    patch = createTwoFilesPatch(kind === "add" ? "/dev/null" : file, file, "", args.Content);
+  } else {
+    const edits = Array.isArray(args.Edits) ? args.Edits : [args];
+    const hunks: ReturnType<typeof structuredPatch>["hunks"] = [];
+    for (const edit of edits) {
+      if (
+        !isRecord(edit) ||
+        typeof edit.Target !== "string" ||
+        typeof edit.Replacement !== "string"
+      )
+        return undefined;
+      if (edit.Target === edit.Replacement) continue;
+      hunks.push(...structuredPatch(file, file, edit.Target, edit.Replacement).hunks);
+    }
+    if (!hunks.length) return undefined;
+    // The native fragments carry no shared line coordinates. Keep each hunk
+    // as a fragment; never concatenate the source text into a fake snapshot.
+    patch = formatPatch({
+      oldFileName: file,
+      newFileName: file,
+      oldHeader: "",
+      newHeader: "",
+      hunks,
+    });
+  }
+  return {
+    path: file,
+    kind,
+    diffScope: "fragment",
+    unifiedDiff: patch.length > limit ? `${patch.slice(0, limit)}\n[diff truncated]\n` : patch,
+  };
 }
 
 /** Each update_steps replaces the whole checklist. Never publish a partial replacement. */

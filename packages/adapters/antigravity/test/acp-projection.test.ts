@@ -1294,13 +1294,90 @@ describe("history replay", () => {
       text: "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n",
     });
   });
+  it.each([
+    {
+      name: "write_file",
+      args: { Path: "/repo/a.ts", Content: "created\n" },
+      kind: "add",
+      fragments: ["+created"],
+    },
+    {
+      name: "write_file",
+      args: { Path: "/repo/a.ts", Content: "overwritten\n", Overwrite: true },
+      kind: "update",
+      fragments: ["+overwritten"],
+    },
+    {
+      name: "write_file",
+      args: { Path: "/repo/a.ts", Content: "appended\n", Append: true },
+      kind: "update",
+      fragments: ["+appended"],
+    },
+    {
+      name: "edit_file",
+      args: { Path: "/repo/a.ts", Target: "old\n", Replacement: "" },
+      kind: "update",
+      fragments: ["-old"],
+    },
+    {
+      name: "edit_file",
+      args: {
+        Path: "/repo/a.ts",
+        Edits: [
+          { Target: "first\n", Replacement: "changed\n" },
+          { Target: "second\n", Replacement: "updated\n" },
+        ],
+      },
+      kind: "update",
+      fragments: ["-first", "+changed", "-second", "+updated"],
+    },
+  ])("replays completed native $name arguments as file change fragments", (test) => {
+    const [turn] = projectReplayedEventsToTurns({
+      nativeSessionId: "native",
+      cwd: "/repo",
+      events: [
+        { type: "user.text", text: "edit", nativeTurnIndex: 0 },
+        { type: "tool.call", toolCallId: "edit-ok", name: test.name, args: test.args },
+        { type: "tool.update", toolCallId: "edit-ok", status: "completed" },
+        { type: "tool.call", toolCallId: "edit-failed", name: test.name, args: test.args },
+        { type: "tool.update", toolCallId: "edit-failed", status: "failed" },
+        { type: "tool.call", toolCallId: "edit-pending", name: test.name, args: test.args },
+      ],
+    });
+    const tools = turn.items.filter(({ item }) => item.type === "toolExecution");
+    const diffs = turn.items.filter(({ item }) => item.type === "fileChange");
+    expect(tools[0]?.item).toMatchObject({ arguments: test.args });
+    expect(diffs).toHaveLength(1);
+    expect(diffs[0]).toMatchObject({
+      item: {
+        sourceItemIds: [tools[0]?.item.itemId],
+        changes: [{ path: "a.ts", kind: test.kind, diffScope: "fragment" }],
+      },
+      outcome: { status: "succeeded" },
+    });
+    const item = diffs[0]?.item;
+    if (item?.type !== "fileChange") throw new Error("missing replayed edit");
+    for (const fragment of test.fragments) {
+      expect(item.changes[0]?.unifiedDiff).toContain(fragment);
+    }
+    if (test.kind === "update") {
+      expect(item.changes[0]?.unifiedDiff).not.toContain("/dev/null");
+    }
+  });
+
   it("still splits active text when a new tool or first derived fileChange starts", () => {
     const [turn] = projectReplayedEventsToTurns({
       nativeSessionId: "native",
       cwd,
       events: [
         { type: "user.text", text: "edit", nativeTurnIndex: 0 },
-        { type: "tool.call", toolCallId: "edit-1", name: "edit_file", status: "in_progress" },
+        {
+          type: "tool.call",
+          toolCallId: "edit-1",
+          name: "edit_file",
+          status: "in_progress",
+          args: { Path: "a.ts", Target: "old\n", Replacement: "input fragment\n" },
+        },
         { type: "agent.text", text: "Part 1" },
         {
           type: "tool.update",

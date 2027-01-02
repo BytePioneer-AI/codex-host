@@ -12,6 +12,18 @@ import {
   type VoiceLocalModelState,
   type VoiceLocalModelStatus,
 } from "@codexhost/shared-contracts";
+import {
+  DEFAULT_LOCAL_VOICE_IDLE_TIMEOUT_MS,
+  DEFAULT_LOCAL_VOICE_STARTUP_TIMEOUT_MS,
+  DEFAULT_LOCAL_VOICE_TRANSCRIBE_TIMEOUT_MS,
+  LocalVoiceDaemon,
+  buildLocalVoiceRuntimeEnv,
+  extractTranscribedText,
+  findFreeLoopbackPort,
+  localVoiceThreadCount,
+  runtimeDaemonBinaryName,
+  waitForChildrenExit,
+} from "./voice-local-daemon.js";
 
 const SHERPA_TAG = "v2.0.4";
 const MODEL_URL =
@@ -23,8 +35,6 @@ export const VOICE_LOCAL_MODEL_APPROX_BYTES = 158 * 1024 * 1024;
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
 /** Max wait for a finished transcription process's stdio to close before completing. */
 const TRANSCRIBE_CLOSE_GRACE_MS = 5_000;
-/** Max wait for a terminated transcription child to exit during shutdown. */
-const CHILD_SHUTDOWN_GRACE_MS = 5_000;
 /** Max wait for an in-flight download cleanup during dispose. */
 const DOWNLOAD_SHUTDOWN_GRACE_MS = 10_000;
 const MODEL_FILE = "model.int8.onnx";
@@ -123,6 +133,11 @@ export interface LocalVoiceModelDependencies {
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly assetPlan?: VoiceLocalModelAssetPlan;
+  readonly idleTimeoutMs?: number;
+  readonly daemonStartupTimeoutMs?: number;
+  readonly daemonTranscribeTimeoutMs?: number;
+  readonly portAllocator?: () => Promise<number>;
+  readonly numThreads?: number;
 }
 
 async function defaultExtract(
@@ -184,22 +199,6 @@ async function fileSize(filePath: string): Promise<number> {
   }
 }
 
-function extractTranscribedText(output: string): string | undefined {
-  const lines = output
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("{") && line.includes('"text"'));
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    try {
-      const parsed = JSON.parse(lines[index]!) as { text?: unknown };
-      if (typeof parsed.text === "string") return parsed.text.trim();
-    } catch {
-      // Keep looking for a complete JSON result line.
-    }
-  }
-  return undefined;
-}
-
 export class LocalVoiceModelManager {
   readonly root: string;
   readonly runtimeDir: string;
@@ -219,6 +218,8 @@ export class LocalVoiceModelManager {
   private readonly modelUrl: string;
   private readonly modelBytes: number;
   private readonly modelSha256: string;
+  private readonly numThreads: number;
+  private readonly daemon: LocalVoiceDaemon;
   private state: VoiceLocalModelState;
   private downloadedBytes = 0;
   private errorCode: string | undefined;
@@ -244,6 +245,22 @@ export class LocalVoiceModelManager {
     this.modelUrl = dependencies.assetPlan?.modelUrl ?? MODEL_URL;
     this.modelBytes = dependencies.assetPlan?.modelBytes ?? MODEL_ARCHIVE_BYTES;
     this.modelSha256 = dependencies.assetPlan?.modelSha256 ?? MODEL_ARCHIVE_SHA256;
+    this.numThreads = dependencies.numThreads ?? localVoiceThreadCount();
+    this.daemon = new LocalVoiceDaemon({
+      runtimeDir: this.runtimeDir,
+      modelPath: path.join(this.modelDir, MODEL_FILE),
+      tokensPath: path.join(this.modelDir, TOKENS_FILE),
+      platform: this.platform,
+      spawner: this.spawner,
+      trackedChildren,
+      numThreads: this.numThreads,
+      idleTimeoutMs: dependencies.idleTimeoutMs ?? DEFAULT_LOCAL_VOICE_IDLE_TIMEOUT_MS,
+      startupTimeoutMs:
+        dependencies.daemonStartupTimeoutMs ?? DEFAULT_LOCAL_VOICE_STARTUP_TIMEOUT_MS,
+      transcribeTimeoutMs:
+        dependencies.daemonTranscribeTimeoutMs ?? DEFAULT_LOCAL_VOICE_TRANSCRIBE_TIMEOUT_MS,
+      portAllocator: dependencies.portAllocator ?? findFreeLoopbackPort,
+    });
     this.state = this.filesReady() ? "ready" : "not-downloaded";
     if (this.state === "ready") this.downloadedBytes = this.totalArchiveBytes();
   }
@@ -413,7 +430,15 @@ export class LocalVoiceModelManager {
       ) {
         throw new VoiceLocalModelError("local-model-failed", "verification-failed");
       }
-      if (this.platform !== "win32") await chmod(extractedBinary, 0o755);
+      if (this.platform !== "win32") {
+        await chmod(extractedBinary, 0o755);
+        const extractedDaemon = path.join(
+          runtimeTemp,
+          "bin",
+          runtimeDaemonBinaryName(this.platform),
+        );
+        if (existsSync(extractedDaemon)) await chmod(extractedDaemon, 0o755);
+      }
       if (signal.aborted) throw abortError();
       await rm(this.runtimeDir, { recursive: true, force: true });
       await rm(this.modelDir, { recursive: true, force: true });
@@ -454,7 +479,7 @@ export class LocalVoiceModelManager {
     this.state = "removing";
     this.controller?.abort();
     await this.downloadPromise?.catch(() => undefined);
-    await this.terminateActiveChildren();
+    await Promise.all([this.daemon.stop(), this.terminateActiveChildren()]);
     try {
       await rm(this.root, { recursive: true, force: true });
     } catch {
@@ -468,50 +493,17 @@ export class LocalVoiceModelManager {
     return this.getStatus();
   }
 
-  /** Local transcriptions run one-shot children; there is no persistent runtime to reclaim. */
   private terminateActiveChildren(): Promise<void> {
     const children = [...this.activeChildren];
     for (const child of children) child.kill("SIGTERM");
-    return this.waitForChildren(children);
+    return waitForChildrenExit(children);
   }
 
-  private waitForChildren(children: ChildProcess[]): Promise<void> {
-    return Promise.all(
-      children.map(
-        (child) =>
-          new Promise<void>((resolve) => {
-            if (typeof child.exitCode === "number" || child.signalCode != null) {
-              resolve();
-              return;
-            }
-            let settled = false;
-            const finish = (): void => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(forceKillTimer);
-              clearTimeout(giveUpTimer);
-              child.removeListener("exit", finish);
-              child.removeListener("close", finish);
-              resolve();
-            };
-            child.once("exit", finish);
-            child.once("close", finish);
-            const forceKillTimer = setTimeout(() => {
-              if (!settled) child.kill("SIGKILL");
-            }, CHILD_SHUTDOWN_GRACE_MS);
-            forceKillTimer.unref?.();
-            const giveUpTimer = setTimeout(finish, CHILD_SHUTDOWN_GRACE_MS * 2);
-            giveUpTimer.unref?.();
-          }),
-      ),
-    ).then(() => undefined);
-  }
-
-  /** Abort any download, stop transcription children, and wait for them to exit. */
+  /** Abort any download, stop the warm daemon and active children, and wait for them to exit. */
   async dispose(): Promise<void> {
     this.disposed = true;
     this.controller?.abort();
-    const waits: Promise<unknown>[] = [this.terminateActiveChildren()];
+    const waits: Promise<unknown>[] = [this.daemon.dispose(), this.terminateActiveChildren()];
     const download = this.downloadPromise;
     if (download !== undefined) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -527,6 +519,12 @@ export class LocalVoiceModelManager {
     await Promise.all(waits);
   }
 
+  /** Best-effort warm-up of the persistent local server when the model is ready. */
+  async prewarm(): Promise<void> {
+    if (this.disposed || !this.isReady) return;
+    await this.daemon.prewarm();
+  }
+
   async transcribe(audioPath: string, mimeType: string): Promise<string> {
     if (!/^audio\/(?:wav|wave|x-wav)(?:\s*;|$)/iu.test(mimeType)) {
       throw new VoiceLocalModelError("audio-format", "Local transcription requires WAV audio");
@@ -534,27 +532,28 @@ export class LocalVoiceModelManager {
     if (!this.isReady) {
       throw new VoiceLocalModelError("local-model-not-ready", "Local voice model is not ready");
     }
+    if (!this.daemon.isAvailable) {
+      return this.transcribeOneShot(audioPath);
+    }
+    const daemonResult = await this.daemon.transcribe(audioPath);
+    if (daemonResult.handled) return daemonResult.text;
+    if (daemonResult.aborted || this.disposed || this.state === "removing") {
+      throw new VoiceLocalModelError("local-model-failed", "Local runtime stopped");
+    }
+    return this.transcribeOneShot(audioPath);
+  }
+
+  private async transcribeOneShot(audioPath: string): Promise<string> {
     const binary = this.runtimeBinaryPath();
     const model = path.join(this.modelDir, MODEL_FILE);
     const tokens = path.join(this.modelDir, TOKENS_FILE);
-    const libDir = path.join(this.runtimeDir, "lib");
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...(this.platform === "darwin"
-        ? { DYLD_LIBRARY_PATH: libDir, DYLD_FALLBACK_LIBRARY_PATH: libDir }
-        : {}),
-      ...(this.platform === "linux" ? { LD_LIBRARY_PATH: libDir } : {}),
-      ...(this.platform === "win32"
-        ? {
-            PATH: `${path.join(this.runtimeDir, "bin")};${path.join(this.runtimeDir, "lib")};${process.env.PATH ?? ""}`,
-          }
-        : {}),
-    };
+    const env = buildLocalVoiceRuntimeEnv(this.runtimeDir, this.platform);
     const args = [
       `--tokens=${tokens}`,
       `--sense-voice-model=${model}`,
       "--sense-voice-language=auto",
       "--sense-voice-use-itn=true",
+      `--num-threads=${this.numThreads}`,
       audioPath,
     ];
     const stdout = await new Promise<string>((resolve, reject) => {

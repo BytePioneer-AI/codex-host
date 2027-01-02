@@ -1216,6 +1216,12 @@
   inset: -12px -8px 0 -8px;
 }
 
+@media (pointer: coarse) {
+  .hiddenSection {
+    --dsh-disclosure-hit-expand-y: 10px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .edgeSnapGuide,
   .viewportAnchor,

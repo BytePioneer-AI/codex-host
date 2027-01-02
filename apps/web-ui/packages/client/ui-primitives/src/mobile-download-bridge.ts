@@ -42,7 +42,12 @@ export interface SaveBlobDownloadRequest {
   readonly mimeType?: string;
 }
 
-export type UnifiedBlobDownloadHandler = (request: SaveBlobDownloadRequest) => Promise<void> | void;
+/** Outcome reported by a Blob save channel so callers avoid false "saved" toasts on cancel or deferred iOS actions. */
+export type SaveExportedBlobOutcome = "saved" | "cancelled" | "pending_user_action";
+
+export type UnifiedBlobDownloadHandler = (
+  request: SaveBlobDownloadRequest,
+) => Promise<SaveExportedBlobOutcome | void> | SaveExportedBlobOutcome | void;
 
 const UNIFIED_BLOB_DOWNLOAD_HANDLER_KEY = Symbol.for("codexhost.unifiedBlobDownloadHandler");
 
@@ -180,13 +185,13 @@ let standaloneBlobIdSeq = 1;
 export async function saveExportedBlob(
   request: SaveBlobDownloadRequest,
   options?: { readonly targetWindow?: Window; readonly doc?: Document },
-): Promise<void> {
+): Promise<SaveExportedBlobOutcome> {
   const win = (options?.targetWindow ?? (typeof window === "undefined" ? undefined : window)) as
     MobileDownloadWindow | undefined;
   const handler = win?.[UNIFIED_BLOB_DOWNLOAD_HANDLER_KEY];
   if (handler !== undefined) {
-    await handler(request);
-    return;
+    const outcome = await handler(request);
+    return outcome ?? "saved";
   }
 
   const mobileBridge = getMobileDownloadBridge(win);
@@ -196,7 +201,7 @@ export async function saveExportedBlob(
       fileName: request.fileName,
       ...(request.mimeType !== undefined ? { mimeType: request.mimeType } : {}),
     });
-    return;
+    return "saved";
   }
 
   const mimeType = request.mimeType ?? (request.blob.type || "application/octet-stream");
@@ -210,15 +215,17 @@ export async function saveExportedBlob(
     try {
       if (navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file] });
-        return;
+        return "saved";
       }
     } catch (cause) {
-      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      if (cause instanceof DOMException && cause.name === "AbortError") {
+        return "cancelled";
+      }
     }
   }
 
   const doc = options?.doc ?? (typeof document === "undefined" ? undefined : document);
-  if (doc === undefined || typeof URL === "undefined") return;
+  if (doc === undefined || typeof URL === "undefined") return "cancelled";
   const objectUrl = URL.createObjectURL(request.blob);
   const anchor = doc.createElement("a");
   anchor.href = objectUrl;
@@ -229,4 +236,5 @@ export async function saveExportedBlob(
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(objectUrl), FALLBACK_OBJECT_URL_REVOKE_DELAY_MS);
+  return "saved";
 }

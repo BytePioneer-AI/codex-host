@@ -1,4 +1,5 @@
 import type { EventEmitter } from "node:events";
+import { runInNewContext } from "node:vm";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1287,6 +1288,8 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
       }>;
 
     // 1. Main window on live web page includes Copy Image + Save Image As for same-origin blob URLs.
+    const flushAsyncMenuWork = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
     // 1. When active lightbox handles the action ("handled"), native copyImageAt / downloadURL are skipped.
     h.win.webContents.executeJavaScript.mockResolvedValueOnce("handled");
     h.win.webContents.executeJavaScript.mockResolvedValueOnce("handled");
@@ -1311,20 +1314,22 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
     await vi.waitFor(() => {
       expect(h.win.webContents.executeJavaScript).toHaveBeenCalledTimes(2);
     });
+    // Drain async menu continuations before checking negative native assertions or superseding the menu.
+    await flushAsyncMenuWork();
     const copyScript = h.win.webContents.executeJavaScript.mock.calls[0]![0] as string;
     const saveScript = h.win.webContents.executeJavaScript.mock.calls[1]![0] as string;
-    expect(copyScript).toContain("codexhost:lightbox-image-context-action");
-    expect(copyScript).toContain('"action":"copy"');
-    expect(copyScript).toContain('"srcUrl":"blob:http://127.0.0.1:4400/thumb-1"');
-    expect(saveScript).toContain('"action":"save"');
-    expect(saveScript).toContain('"srcUrl":"blob:http://127.0.0.1:4400/thumb-1"');
     expect(h.win.webContents.copyImageAt).not.toHaveBeenCalled();
     expect(h.win.webContents.downloadURL).not.toHaveBeenCalled();
 
-    // Verify the dispatched renderer script distinguishes "handled", "cancel", and "fallback".
+    // Execute the exact dispatched renderer script in an isolated VM context (avoiding `new Function`)
+    // and assert all three outcomes plus legacy `preventDefault()` compatibility.
     const runDispatchedScript = (
       script: string,
-      onEvent: (ev: { detail: Record<string, unknown>; preventDefault: () => void }) => void,
+      onEvent: (ev: {
+        type: string;
+        detail: Record<string, unknown>;
+        preventDefault: () => void;
+      }) => void,
     ): unknown => {
       class FakeCustomEvent {
         readonly type: string;
@@ -1344,18 +1349,35 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
           return !ev.defaultPrevented;
         },
       };
-      return new Function("window", "CustomEvent", `return ${script}`)(fakeWindow, FakeCustomEvent);
+      return runInNewContext(script, { window: fakeWindow, CustomEvent: FakeCustomEvent });
     };
     expect(
       runDispatchedScript(saveScript, (ev) => {
-        expect(ev.detail.action).toBe("save");
-        expect(ev.detail.srcUrl).toBe("blob:http://127.0.0.1:4400/thumb-1");
+        expect(ev.type).toBe("codexhost:lightbox-image-context-action");
+        expect(ev.detail).toEqual({
+          action: "save",
+          srcUrl: "blob:http://127.0.0.1:4400/thumb-1",
+          x: 120,
+          y: 240,
+        });
         ev.detail.outcome = "cancel";
       }),
     ).toBe("cancel");
     expect(
       runDispatchedScript(copyScript, (ev) => {
+        expect(ev.type).toBe("codexhost:lightbox-image-context-action");
+        expect(ev.detail).toEqual({
+          action: "copy",
+          srcUrl: "blob:http://127.0.0.1:4400/thumb-1",
+          x: 120,
+          y: 240,
+        });
         ev.detail.outcome = "handled";
+        ev.preventDefault();
+      }),
+    ).toBe("handled");
+    expect(
+      runDispatchedScript(copyScript, (ev) => {
         ev.preventDefault();
       }),
     ).toBe("handled");
@@ -1383,6 +1405,8 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
     await vi.waitFor(() => {
       expect(h.win.webContents.executeJavaScript).toHaveBeenCalledTimes(4);
     });
+    // Drain async menu continuations before checking negative assertions or creating the next menu.
+    await flushAsyncMenuWork();
     expect(h.win.webContents.copyImageAt).not.toHaveBeenCalled();
     expect(h.win.webContents.downloadURL).not.toHaveBeenCalled();
 
@@ -1412,7 +1436,7 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
     // Triggering callbacks from the superseded expiredMenu must NOT invoke executeJavaScript, old coords, or old URL.
     expiredMenu[0]!.click!();
     expiredMenu[2]!.click!();
-    await Promise.resolve();
+    await flushAsyncMenuWork();
     expect(h.win.webContents.executeJavaScript).toHaveBeenCalledTimes(4);
     expect(h.win.webContents.copyImageAt).not.toHaveBeenCalled();
     expect(h.win.webContents.downloadURL).not.toHaveBeenCalled();

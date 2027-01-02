@@ -5,7 +5,10 @@ import {
   LightboxImageActionError,
   copyOriginalImageToClipboard,
   decodeDataUrlToBlob,
+  downloadOriginalImage,
+  registerUnifiedBlobDownloadHandler,
   resolveOriginalImageFileName,
+  saveExportedBlob,
 } from "../src/index.ts";
 
 class FakeClipboardItem {
@@ -134,6 +137,99 @@ describe("lightbox-image-actions helpers", () => {
         value: originalClipboard,
       });
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports saved, cancelled, and pending_user_action outcomes across download channels while keeping void handlers compatible", async () => {
+    const signal = new AbortController().signal;
+
+    // 1. Existing void unified handlers default cleanly to "saved".
+    const legacySaved: string[] = [];
+    const unregLegacy = registerUnifiedBlobDownloadHandler(async ({ fileName }) => {
+      legacySaved.push(fileName);
+    });
+    try {
+      const legacyResult = await downloadOriginalImage({
+        currentSrc: "data:image/png;base64,iVBORw0KGgo=",
+        originalReady: true,
+        fileName: "legacy.png",
+        signal,
+      });
+      expect(legacyResult.outcome).toBe("saved");
+      expect(legacySaved).toEqual(["legacy.png"]);
+    } finally {
+      unregLegacy();
+    }
+
+    // 2. Unified handlers reporting "cancelled" or "pending_user_action" propagate through downloadOriginalImage.
+    for (const expected of ["cancelled", "pending_user_action", "saved"] as const) {
+      const unreg = registerUnifiedBlobDownloadHandler(async () => expected);
+      try {
+        const res = await downloadOriginalImage({
+          currentSrc: "data:image/png;base64,iVBORw0KGgo=",
+          originalReady: true,
+          fileName: "photo.png",
+          signal,
+        });
+        expect(res.outcome).toBe(expected);
+      } finally {
+        unreg();
+      }
+    }
+
+    // 3. Standalone iOS Web Share AbortError reports "cancelled" without triggering anchor download.
+    const originalUserAgent = navigator.userAgent;
+    const originalCanShare = navigator.canShare;
+    const originalShare = navigator.share;
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+    });
+    Object.defineProperty(navigator, "canShare", {
+      configurable: true,
+      value: vi.fn(() => true),
+    });
+    const shareMock = vi
+      .fn<NonNullable<Navigator["share"]>>()
+      .mockRejectedValueOnce(new DOMException("User cancelled share", "AbortError"))
+      .mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: shareMock,
+    });
+
+    try {
+      const cancelledRes = await downloadOriginalImage({
+        currentSrc: "data:image/png;base64,iVBORw0KGgo=",
+        originalReady: true,
+        fileName: "ios-shot.png",
+        signal,
+      });
+      expect(cancelledRes.outcome).toBe("cancelled");
+      expect(clickSpy).not.toHaveBeenCalled();
+
+      const sharedRes = await saveExportedBlob({
+        blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        fileName: "ios-shot.png",
+        mimeType: "image/png",
+      });
+      expect(sharedRes).toBe("saved");
+      expect(clickSpy).not.toHaveBeenCalled();
+    } finally {
+      clickSpy.mockRestore();
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value: originalUserAgent,
+      });
+      Object.defineProperty(navigator, "canShare", {
+        configurable: true,
+        value: originalCanShare,
+      });
+      Object.defineProperty(navigator, "share", {
+        configurable: true,
+        value: originalShare,
+      });
     }
   });
 });

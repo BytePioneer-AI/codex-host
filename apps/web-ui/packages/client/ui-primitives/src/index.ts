@@ -87,6 +87,7 @@ export {
 export type {
   CopyOriginalImageOptions,
   DownloadOriginalImageOptions,
+  DownloadOriginalImageSaveBlob,
   LightboxActionFailureKind,
   LightboxImageContextActionDetail,
   LightboxImageContextActionOutcome,
@@ -267,6 +268,7 @@ export type {
   MobileDownloadFinishResult,
   MobileDownloadWriteChunkParams,
   SaveBlobDownloadRequest,
+  SaveExportedBlobOutcome,
   StreamBlobToMobileBridgeOptions,
   UnifiedBlobDownloadHandler,
 } from "./mobile-download-bridge.ts";

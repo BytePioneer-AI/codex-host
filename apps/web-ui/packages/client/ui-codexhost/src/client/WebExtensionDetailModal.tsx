@@ -58,6 +58,7 @@ import {
 } from "./WebExtensionCard.tsx";
 import { WebExtensionMarkdown } from "./WebExtensionMarkdown.tsx";
 import { WebExtensionSettingsForm } from "./WebExtensionSettingsForm.tsx";
+import { importImageLightboxActionLabels } from "./locales.ts";
 import css from "./WebExtensionDetailModal.module.css";
 
 export type ExtensionPendingAction = "install" | "update" | "toggle" | "uninstall";
@@ -952,6 +953,7 @@ export function WebExtensionDetailModal({
             : ""
         }
         labels={{
+          ...importImageLightboxActionLabels(t, "extensions.retry"),
           dialog: t("extensions.screenshotsTitle"),
           close: t("extensions.closePreview"),
         }}

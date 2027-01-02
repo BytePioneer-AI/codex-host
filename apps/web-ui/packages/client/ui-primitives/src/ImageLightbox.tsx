@@ -530,11 +530,7 @@ export function ImageLightbox({
   const actionGenRef = useRef(0);
   const statusTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
-  const contextOwnerIdRef = useRef<number | null>(null);
-  if (contextOwnerIdRef.current === null) {
-    contextOwnerIdRef.current = allocateLightboxContextOwnerId();
-  }
-  const contextOwnerId = contextOwnerIdRef.current;
+  const [contextOwnerId] = useState(allocateLightboxContextOwnerId);
   const handleAnnotatorCommittingChange = (ownerKey: string | number, next: boolean): void => {
     if (!activeOpenRef.current || overlayKeyRef.current !== ownerKey) return;
     annotatorCommittingRef.current = next;
@@ -666,7 +662,7 @@ export function ImageLightbox({
 
       try {
         if (kind === "download") {
-          await downloadOriginalImage({
+          const result = await downloadOriginalImage({
             currentSrc: snap.src,
             originalReady,
             originalPending,
@@ -679,9 +675,17 @@ export function ImageLightbox({
             doc: viewRef.current?.ownerDocument ?? document,
           });
           if (controller.signal.aborted || gen !== actionGenRef.current) return;
-          showActionToast(actionLabels.downloaded ?? DEFAULT_LIGHTBOX_ACTION_LABELS.downloaded, {
-            holdMs: SUCCESS_TOAST_MS,
-          });
+          if (result.outcome === "saved") {
+            showActionToast(actionLabels.downloaded ?? DEFAULT_LIGHTBOX_ACTION_LABELS.downloaded, {
+              holdMs: SUCCESS_TOAST_MS,
+            });
+          } else {
+            if (statusTimerRef.current !== null) {
+              window.clearTimeout(statusTimerRef.current);
+              statusTimerRef.current = null;
+            }
+            setActionStatus(null);
+          }
         } else {
           await copyOriginalImageToClipboard({
             currentSrc: snap.src,

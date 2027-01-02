@@ -1,10 +1,32 @@
 /** Copy for the CodexHost UI (Tier-0 core + post-paint deferred settings/connect/plugins). */
+import type { ImageLightboxLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type coreEn from "./locales/en.json";
 import type settingsEn from "./settings-locales/en.json";
 
 export type CoreImportLocaleKey = keyof typeof coreEn;
 export type SettingsImportLocaleKey = keyof typeof settingsEn;
 export type ImportLocaleKey = CoreImportLocaleKey | SettingsImportLocaleKey;
+
+/** Resolve localized first-layer ImageLightbox download/copy/status strings from `codexhostImport`. */
+export function importImageLightboxActionLabels(
+  t: TranslateNS<"codexhostImport">,
+  retryKey: "uiCards.action.retry" | "extensions.retry" = "uiCards.action.retry",
+): Omit<ImageLightboxLabels, "dialog" | "close" | "annotator"> {
+  return {
+    download: t("image.lightbox.download"),
+    copy: t("image.lightbox.copy"),
+    preparingOriginal: t("image.lightbox.preparingOriginal"),
+    downloaded: t("image.lightbox.downloaded"),
+    copied: t("image.lightbox.copied"),
+    downloadFailed: t("image.lightbox.downloadFailed"),
+    copyFailed: t("image.lightbox.copyFailed"),
+    copyUnsupported: t("image.lightbox.copyUnsupported"),
+    corsError: t("image.lightbox.corsError"),
+    originalLoadFailed: t("image.lightbox.originalLoadFailed"),
+    retry: t(retryKey),
+  };
+}
 
 // @i18n-loaders-start dir="./locales" export="coreLoaders"
 export const coreLoaders = {

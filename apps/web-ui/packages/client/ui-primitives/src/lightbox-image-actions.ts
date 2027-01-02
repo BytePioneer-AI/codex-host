@@ -3,7 +3,11 @@
  * Kept strictly independent of `ImageAnnotator.tsx` so opening a preview or using
  * first-layer download/copy never loads the lazy annotation bundle.
  */
-import { saveExportedBlob } from "./mobile-download-bridge.ts";
+import {
+  saveExportedBlob,
+  type SaveBlobDownloadRequest,
+  type SaveExportedBlobOutcome,
+} from "./mobile-download-bridge.ts";
 
 /** Custom DOM event dispatched by the desktop shell when native context menu Copy/Save targets a lightbox image. */
 export const LIGHTBOX_IMAGE_CONTEXT_ACTION_EVENT = "codexhost:lightbox-image-context-action";
@@ -640,17 +644,24 @@ export async function convertImageBlobToClipboardPng(
   }
 }
 
+export type DownloadOriginalImageSaveBlob = (
+  request: SaveBlobDownloadRequest,
+  options?: { readonly targetWindow?: Window; readonly doc?: Document },
+) => Promise<SaveExportedBlobOutcome | void> | SaveExportedBlobOutcome | void;
+
 export interface DownloadOriginalImageOptions extends ResolveOriginalImageBlobOptions {
   readonly fileName?: string | undefined;
   readonly alt?: string | undefined;
   readonly doc?: Document | undefined;
-  readonly saveBlob?: typeof saveExportedBlob | undefined;
+  readonly saveBlob?: DownloadOriginalImageSaveBlob | undefined;
 }
 
 /** Resolve the full-resolution original file and save it via the active platform download channel. */
-export async function downloadOriginalImage(
-  options: DownloadOriginalImageOptions,
-): Promise<{ readonly fileName: string; readonly mimeType: string }> {
+export async function downloadOriginalImage(options: DownloadOriginalImageOptions): Promise<{
+  readonly fileName: string;
+  readonly mimeType: string;
+  readonly outcome: SaveExportedBlobOutcome;
+}> {
   const { blob, url, mimeType, contentDisposition } = await resolveOriginalImageBlob(options);
   if (options.signal.aborted) throw new LightboxActionCancelledError();
   const resolvedName = resolveOriginalImageFileName({
@@ -664,14 +675,16 @@ export async function downloadOriginalImage(
     mimeType || inferMimeTypeFromName(resolvedName) || "application/octet-stream";
   const save = options.saveBlob ?? saveExportedBlob;
   const doc = options.doc ?? (typeof document === "undefined" ? undefined : document);
-  await abortable(
-    save(
-      { blob, fileName: resolvedName, mimeType: effectiveMime },
-      { doc, targetWindow: doc?.defaultView ?? undefined },
+  const rawOutcome = await abortable(
+    Promise.resolve(
+      save(
+        { blob, fileName: resolvedName, mimeType: effectiveMime },
+        { doc, targetWindow: doc?.defaultView ?? undefined },
+      ),
     ),
     options.signal,
   );
-  return { fileName: resolvedName, mimeType: effectiveMime };
+  return { fileName: resolvedName, mimeType: effectiveMime, outcome: rawOutcome ?? "saved" };
 }
 
 export interface CopyOriginalImageOptions extends ResolveOriginalImageBlobOptions {

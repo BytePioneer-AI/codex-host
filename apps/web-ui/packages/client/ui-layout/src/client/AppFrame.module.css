@@ -894,6 +894,58 @@
     var(--dsh-mac-lights-end, 0px) + env(safe-area-inset-left, 0px) + 58px
   );
   --dsh-phone-page-top: calc(env(safe-area-inset-top, 0px) + 52px);
+  --dsh-phone-veil-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 88%, transparent) 0%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 68%, transparent) 52%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 26%, transparent) 80%,
+    transparent 100%
+  );
+  --dsh-phone-veil-backdrop: none;
+  --dsh-phone-veil-mask: none;
+}
+
+@supports (backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px)) {
+  .frame[data-phone] {
+    --dsh-phone-veil-backdrop: var(--dsh-backdrop-override, blur(16px) saturate(140%));
+    --dsh-phone-veil-mask: linear-gradient(
+      to bottom,
+      var(--dsw-static-neutral-1000) 0%,
+      color-mix(in srgb, var(--dsw-static-neutral-1000) 94%, transparent) 50%,
+      color-mix(in srgb, var(--dsw-static-neutral-1000) 56%, transparent) 72%,
+      color-mix(in srgb, var(--dsw-static-neutral-1000) 18%, transparent) 88%,
+      transparent 100%
+    );
+  }
+
+  /* Drop backdrop-filter while the phone stage is moving with a drawer or push gesture. */
+  .frame[data-phone] .phoneStage[data-phone-stage-active] {
+    --dsh-phone-veil-backdrop: none;
+  }
+}
+
+:global(body[data-codexhost-wallpaper]) .frame[data-phone] {
+  --dsh-phone-veil-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 64%, transparent) 0%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 42%, transparent) 52%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 16%, transparent) 80%,
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .frame[data-phone],
+  :global(body[data-codexhost-wallpaper]) .frame[data-phone] {
+    --dsh-phone-veil-backdrop: none;
+    --dsh-phone-veil-mask: none;
+    --dsh-phone-veil-bg: linear-gradient(
+      180deg,
+      var(--dsw-alias-bg-base) 0%,
+      var(--dsw-alias-bg-base) 74%,
+      transparent 100%
+    );
+  }
 }
 
 /* Progressive top veil over full-page scrollers so content dissolves beneath the
@@ -916,103 +968,9 @@
   height: var(--dsh-phone-page-top);
   z-index: 10;
   pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 88%, transparent) 0%,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 68%, transparent) 52%,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 26%, transparent) 80%,
-    transparent 100%
-  );
-}
-
-@supports (backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px)) {
-  .frame[data-phone]
-    .centerCol:has(
-      :is(
-        [data-roles-page],
-        [data-schedules-page],
-        [data-session-import-page],
-        [data-plugin-panel],
-        [data-artifacts-library]:not(:has([data-artifacts-project-book]))
-      )
-    )::before {
-    -webkit-backdrop-filter: var(--dsh-backdrop-override, blur(16px) saturate(140%));
-    backdrop-filter: var(--dsh-backdrop-override, blur(16px) saturate(140%));
-    -webkit-mask-image: linear-gradient(
-      to bottom,
-      #000 0%,
-      rgb(0 0 0 / 0.94) 50%,
-      rgb(0 0 0 / 0.56) 72%,
-      rgb(0 0 0 / 0.18) 88%,
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      to bottom,
-      #000 0%,
-      rgb(0 0 0 / 0.94) 50%,
-      rgb(0 0 0 / 0.56) 72%,
-      rgb(0 0 0 / 0.18) 88%,
-      transparent 100%
-    );
-  }
-
-  /* Drop backdrop-filter while the phone stage is moving with a drawer or push gesture. */
-  .frame[data-phone]
-    .phoneStage[data-phone-stage-active]
-    > .centerCol:has(
-      :is(
-        [data-roles-page],
-        [data-schedules-page],
-        [data-session-import-page],
-        [data-plugin-panel],
-        [data-artifacts-library]:not(:has([data-artifacts-project-book]))
-      )
-    )::before {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-
-:global(body[data-codexhost-wallpaper])
-  .frame[data-phone]
-  .centerCol:has(
-    :is(
-      [data-roles-page],
-      [data-schedules-page],
-      [data-session-import-page],
-      [data-plugin-panel],
-      [data-artifacts-library]:not(:has([data-artifacts-project-book]))
-    )
-  )::before {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 64%, transparent) 0%,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 42%, transparent) 52%,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 16%, transparent) 80%,
-    transparent 100%
-  );
-}
-
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .frame[data-phone]
-    .centerCol:has(
-      :is(
-        [data-roles-page],
-        [data-schedules-page],
-        [data-session-import-page],
-        [data-plugin-panel],
-        [data-artifacts-library]:not(:has([data-artifacts-project-book]))
-      )
-    )::before {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    -webkit-mask-image: none;
-    mask-image: none;
-    background: linear-gradient(
-      180deg,
-      var(--dsw-alias-bg-base) 0%,
-      var(--dsw-alias-bg-base) 74%,
-      transparent 100%
-    );
-  }
+  background: var(--dsh-phone-veil-bg);
+  -webkit-backdrop-filter: var(--dsh-phone-veil-backdrop);
+  backdrop-filter: var(--dsh-phone-veil-backdrop);
+  -webkit-mask-image: var(--dsh-phone-veil-mask);
+  mask-image: var(--dsh-phone-veil-mask);
 }

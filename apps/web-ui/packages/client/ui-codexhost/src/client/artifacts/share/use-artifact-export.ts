@@ -1,26 +1,23 @@
-/** Export and copy actions for local artifacts (Word .docx, PDF, Markdown, HTML, Diagram .mmd/.svg/.png, Web .zip). */
+/** Kind-aware downloads of the selected artifact version and local file actions. */
 import { useCallback, useState } from "react";
-import { isBinaryArtifactPath } from "@codexhost/shared-contracts/artifacts";
+import { isBinaryArtifactPath, type ArtifactKind } from "@codexhost/shared-contracts/artifacts";
 import {
   diagramPng,
   saveExportedBlob,
   writeClipboard,
-  type MermaidImage,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { buildArtifactExportUrl } from "../artifacts-api.ts";
 import { triggerArtifactLocalOpen } from "../artifacts-api-extra.ts";
 import { downloadArtifactBytes, readArtifactFileBytes } from "../viewer/artifact-binary-reader.ts";
 import { readIsDarkTheme } from "../viewer/diagram-utils.ts";
+import { packArtifactWebVersion } from "../viewer/use-artifact-web-sandbox.ts";
 import {
-  isExcalidrawPath,
-  parseExcalidrawScene,
-  renderExcalidrawToSvgString,
-} from "../viewer/excalidraw-scene.ts";
-import {
-  DOCX_MIME_TYPE,
-  buildMarkdownDocxBlob,
-  printMarkdownAsPdf,
-} from "./document-office-export.ts";
+  convertImage,
+  exportDiagramImage,
+  offlineHtmlBlob,
+  standalonePage,
+} from "./offline-export.ts";
+import { buildMarkdownDocxBlob, printMarkdownAsPdf } from "./document-office-export.ts";
 
 export interface UseArtifactExportOptions {
   readonly artifactId: string;
@@ -29,7 +26,7 @@ export interface UseArtifactExportOptions {
   readonly entryPath: string;
   readonly mediaType?: string | undefined;
   readonly content: string | null;
-  readonly diagramImage?: MermaidImage | null | undefined;
+  readonly kind: ArtifactKind | undefined;
   readonly hostId?: string | undefined;
   readonly onNotify: (message: string, tone?: "success") => void;
   readonly labels: {
@@ -85,7 +82,7 @@ export function useArtifactExport({
   entryPath,
   mediaType,
   content,
-  diagramImage,
+  kind,
   hostId,
   onNotify,
   labels,
@@ -102,66 +99,14 @@ export function useArtifactExport({
     }
   }, [content, labels.copiedMarkdown, labels.exportFailed, onNotify]);
 
-  const exportFormat = useCallback(
-    async (format: "md" | "html" | "zip") => {
-      setExporting(true);
-      try {
-        const fileName = sanitizeExportFilename(title, format);
-        const mimeType =
-          format === "md"
-            ? "text/markdown;charset=utf-8"
-            : format === "zip"
-              ? "application/zip"
-              : "text/html;charset=utf-8";
-        const url = buildArtifactExportUrl({ artifactId, version, format, hostId });
-        const response = await fetch(url, { credentials: "same-origin" });
-        if (response.ok) {
-          const blob = await response.blob();
-          await saveExportedBlob({ blob, fileName, mimeType });
-          onNotify(labels.exported, "success");
-          return;
-        }
-        if (format === "md" && content !== null) {
-          const blob = new Blob([content], { type: mimeType });
-          await saveExportedBlob({ blob, fileName, mimeType });
-          onNotify(labels.exported, "success");
-          return;
-        }
-        onNotify(labels.exportFailed);
-      } catch {
-        if (format === "md" && content !== null) {
-          try {
-            const fileName = sanitizeExportFilename(title, "md");
-            const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-            await saveExportedBlob({
-              blob,
-              fileName,
-              mimeType: "text/markdown;charset=utf-8",
-            });
-            onNotify(labels.exported, "success");
-            return;
-          } catch {
-            // Fall through to error toast.
-          }
-        }
-        onNotify(labels.exportFailed);
-      } finally {
-        setExporting(false);
-      }
-    },
-    [artifactId, content, hostId, labels.exportFailed, labels.exported, onNotify, title, version],
-  );
-
-  const exportDiagramMmd = useCallback(async () => {
-    if (content === null) return;
+  async function saveAs(extension: string, build: () => Promise<Blob> | Blob) {
     setExporting(true);
     try {
-      const mimeType = "text/plain;charset=utf-8";
-      const blob = new Blob([content], { type: mimeType });
+      const blob = await build();
       await saveExportedBlob({
         blob,
-        fileName: sanitizeExportFilename(title, "mmd"),
-        mimeType,
+        fileName: sanitizeExportFilename(title, extension),
+        mimeType: blob.type,
       });
       onNotify(labels.exported, "success");
     } catch {
@@ -169,102 +114,63 @@ export function useArtifactExport({
     } finally {
       setExporting(false);
     }
-  }, [content, labels.exportFailed, labels.exported, onNotify, title]);
+  }
 
-  const exportDiagramSvg = useCallback(async () => {
-    let svgText: string | null =
-      diagramImage !== null && diagramImage !== undefined
-        ? decodeSvgFromDataUrl(diagramImage.src)
-        : content !== null && content.trim().startsWith("<svg")
-          ? content
-          : null;
-    if (svgText === null && content !== null && isExcalidrawPath(entryPath, mediaType)) {
-      const parsed = parseExcalidrawScene(content);
-      if (parsed.ok) {
-        svgText = renderExcalidrawToSvgString(parsed.scene, {
-          dark: readIsDarkTheme(),
-          padding: 40,
-          includeBackground: true,
+  function textContent(): string {
+    if (content === null) throw new Error("Artifact text is unavailable");
+    return content;
+  }
+
+  async function fetchExport(format: "md" | "html" | "zip"): Promise<Blob> {
+    const url = buildArtifactExportUrl({ artifactId, version, format, hostId });
+    const response = await fetch(url, { credentials: "same-origin" });
+    if (!response.ok) throw new Error("Artifact export failed");
+    if (format === "html") return offlineHtmlBlob(await response.text());
+    const blob = await response.blob();
+    const type = format === "zip" ? "application/zip" : "text/markdown;charset=utf-8";
+    return blob.slice(0, blob.size, type);
+  }
+
+  function exportHtml() {
+    return saveAs("html", async () => {
+      if (kind === "web") {
+        const { srcDoc } = await packArtifactWebVersion({
+          artifactId,
+          version,
+          entryPath,
+          hostId,
+          mountGeneration: null,
+          signal: new AbortController().signal,
         });
+        return offlineHtmlBlob(standalonePage(title, { srcDoc }));
       }
-    }
-    if (svgText === null) {
-      onNotify(labels.exportFailed);
-      return;
-    }
-    setExporting(true);
-    try {
-      const mimeType = "image/svg+xml;charset=utf-8";
-      const blob = new Blob([svgText], { type: mimeType });
-      await saveExportedBlob({
-        blob,
-        fileName: sanitizeExportFilename(title, "svg"),
-        mimeType,
-      });
-      onNotify(labels.exported, "success");
-    } catch {
-      onNotify(labels.exportFailed);
-    } finally {
-      setExporting(false);
-    }
-  }, [
-    content,
-    diagramImage,
-    entryPath,
-    labels.exportFailed,
-    labels.exported,
-    mediaType,
-    onNotify,
-    title,
-  ]);
+      if (kind === "diagram") {
+        const image = await exportDiagramImage(textContent(), entryPath, mediaType);
+        return offlineHtmlBlob(standalonePage(title, { image }));
+      }
+      return fetchExport("html");
+    });
+  }
 
-  const exportDiagramPng = useCallback(async () => {
-    let targetImage = diagramImage ?? null;
-    if (targetImage === null && content !== null && isExcalidrawPath(entryPath, mediaType)) {
-      const parsed = parseExcalidrawScene(content);
-      if (parsed.ok) {
-        const svgText = renderExcalidrawToSvgString(parsed.scene, {
-          dark: readIsDarkTheme(),
-          padding: 40,
-          includeBackground: true,
-        });
-        const widthMatch = /\bwidth="(\d+(?:\.\d+)?)"/u.exec(svgText);
-        const heightMatch = /\bheight="(\d+(?:\.\d+)?)"/u.exec(svgText);
-        targetImage = {
-          src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`,
-          width: Math.max(1, Math.round(Number(widthMatch?.[1] ?? 800))),
-          height: Math.max(1, Math.round(Number(heightMatch?.[1] ?? 600))),
-        };
+  function exportDiagramSvg() {
+    return saveAs("svg", async () => {
+      const image = await exportDiagramImage(textContent(), entryPath, mediaType);
+      const svg = decodeSvgFromDataUrl(image.src);
+      if (!svg) throw new Error("Invalid diagram image");
+      return new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    });
+  }
+
+  function exportRaster(format: "jpg" | "png") {
+    return saveAs(format, async () => {
+      if (kind === "image") {
+        const file = await readArtifactFileBytes(artifactId, { version, hostId });
+        return convertImage(new Blob([file.bytes], { type: file.mediaType }), format);
       }
-    }
-    if (targetImage === null) {
-      onNotify(labels.exportFailed);
-      return;
-    }
-    setExporting(true);
-    try {
-      const blob = await diagramPng(targetImage, readIsDarkTheme());
-      await saveExportedBlob({
-        blob,
-        fileName: sanitizeExportFilename(title, "png"),
-        mimeType: "image/png",
-      });
-      onNotify(labels.exported, "success");
-    } catch {
-      onNotify(labels.exportFailed);
-    } finally {
-      setExporting(false);
-    }
-  }, [
-    content,
-    diagramImage,
-    entryPath,
-    labels.exportFailed,
-    labels.exported,
-    mediaType,
-    onNotify,
-    title,
-  ]);
+      const image = await exportDiagramImage(textContent(), entryPath, mediaType);
+      return diagramPng(image, readIsDarkTheme());
+    });
+  }
 
   const downloadOriginal = useCallback(async () => {
     setExporting(true);
@@ -301,27 +207,6 @@ export function useArtifactExport({
     title,
     version,
   ]);
-
-  const exportDocx = useCallback(async () => {
-    if (content === null) {
-      onNotify(labels.exportFailed);
-      return;
-    }
-    setExporting(true);
-    try {
-      const blob = buildMarkdownDocxBlob({ title, markdown: content });
-      await saveExportedBlob({
-        blob,
-        fileName: sanitizeExportFilename(title, "docx"),
-        mimeType: DOCX_MIME_TYPE,
-      });
-      onNotify(labels.exported, "success");
-    } catch {
-      onNotify(labels.exportFailed);
-    } finally {
-      setExporting(false);
-    }
-  }, [content, labels.exportFailed, labels.exported, onNotify, title]);
 
   const exportPdf = useCallback(async () => {
     if (content === null) {
@@ -380,14 +265,23 @@ export function useArtifactExport({
     copyMarkdown,
     openLocal,
     revealLocal,
-    exportDocx,
+    exportDocx: () =>
+      saveAs("docx", () => buildMarkdownDocxBlob({ title, markdown: textContent() })),
     exportPdf,
-    exportMarkdown: () => exportFormat("md"),
-    exportHtml: () => exportFormat("html"),
-    exportZip: () => exportFormat("zip"),
-    exportDiagramMmd,
+    exportMarkdown: () =>
+      saveAs("md", async () => {
+        try {
+          return await fetchExport("md");
+        } catch {
+          return new Blob([textContent()], { type: "text/markdown;charset=utf-8" });
+        }
+      }),
+    exportHtml,
+    exportZip: () => saveAs("zip", () => fetchExport("zip")),
+    exportDiagramMmd: () =>
+      saveAs("mmd", () => new Blob([textContent()], { type: "text/plain;charset=utf-8" })),
     exportDiagramSvg,
-    exportDiagramPng,
+    exportRaster,
     downloadOriginal,
   };
 }

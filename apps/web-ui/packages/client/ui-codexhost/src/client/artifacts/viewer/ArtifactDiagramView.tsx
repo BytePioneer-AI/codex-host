@@ -68,7 +68,6 @@ export interface ArtifactDiagramViewProps {
     ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
   readonly onCreateAndSendComment?:
     ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
-  readonly onRenderedImageChange?: ((image: MermaidImage | null) => void) | undefined;
   readonly onNotify?: ((text: string, tone?: "success") => void) | undefined;
   readonly t: ArtifactsTranslate;
 }
@@ -102,7 +101,6 @@ export function ArtifactDiagramView({
   onSelectComment,
   onCreateComment,
   onCreateAndSendComment,
-  onRenderedImageChange,
   onNotify,
   t,
 }: ArtifactDiagramViewProps): ReactNode {
@@ -223,7 +221,6 @@ export function ArtifactDiagramView({
         setCompareFromImage(fromImg);
         setCompareToImage(toImg);
         setCompareError(fromImg === null || toImg === null);
-        onRenderedImageChange?.(toImg);
       })
       .catch(() => {
         if (!alive || compareRenderGenRef.current !== gen) return;
@@ -237,7 +234,7 @@ export function ArtifactDiagramView({
     return () => {
       alive = false;
     };
-  }, [compareFromContent, compareToContent, dark, isCompareValid, isSvg, onRenderedImageChange]);
+  }, [compareFromContent, compareToContent, dark, isCompareValid, isSvg]);
 
   useEffect(() => {
     if (mode === "compare") return;
@@ -248,7 +245,6 @@ export function ArtifactDiagramView({
       setImage(null);
       setRenderError(false);
       setRendering(false);
-      onRenderedImageChange?.(null);
       return;
     }
     setImage(null);
@@ -259,13 +255,11 @@ export function ArtifactDiagramView({
         if (!alive || renderGenRef.current !== gen) return;
         setImage(rendered);
         setRenderError(rendered === null);
-        onRenderedImageChange?.(rendered);
       })
       .catch(() => {
         if (!alive || renderGenRef.current !== gen) return;
         setImage(null);
         setRenderError(true);
-        onRenderedImageChange?.(null);
       })
       .finally(() => {
         if (alive && renderGenRef.current === gen) setRendering(false);
@@ -273,7 +267,7 @@ export function ArtifactDiagramView({
     return () => {
       alive = false;
     };
-  }, [content, dark, isSvg, mode, onRenderedImageChange]);
+  }, [content, dark, isSvg, mode]);
 
   const zoomLabels = useMemo(() => buildDiagramZoomLabels(t), [t]);
   const noopScrollportRef = useCallback(() => {}, []);

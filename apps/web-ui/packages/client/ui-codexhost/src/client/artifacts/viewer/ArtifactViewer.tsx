@@ -9,13 +9,7 @@ import {
   type ArtifactCommentTargetScope,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
-import {
-  Button,
-  Toast,
-  Tooltip,
-  UiIcon,
-  type MermaidImage,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Toast, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
 import { canOpenArtifactLocally, syncArtifactWorkspace } from "../artifacts-api-extra.ts";
@@ -116,7 +110,6 @@ export function ArtifactViewer({
   } | null>(null);
   const sendingDraftsRef = useRef(false);
   const mountedRef = useRef(true);
-  const [diagramImage, setDiagramImage] = useState<MermaidImage | null>(null);
   const [bindWorkspaceOpen, setBindWorkspaceOpen] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
   const [leaveAck, setLeaveAck] = useState(false);
@@ -156,7 +149,6 @@ export function ArtifactViewer({
   const { comments, loading: commentsLoading } = useArtifactComments(artifactId, hostId);
 
   useEffect(() => {
-    setDiagramImage(null);
     setBindWorkspaceOpen(false);
   }, [artifactId, hostId, requestSeq]);
 
@@ -324,6 +316,7 @@ export function ArtifactViewer({
 
   const exportApi = useArtifactExport({
     artifactId,
+    kind: state.detail?.artifact.kind,
     title: state.detail?.artifact.title ?? artifactId,
     version: activeVersion,
     entryPath: state.detail?.artifact.entryPath ?? "",
@@ -333,7 +326,6 @@ export function ArtifactViewer({
       shouldLoadTextContent(state.detail.artifact.kind, state.detail.artifact.entryPath)
         ? state.content
         : null,
-    diagramImage,
     hostId,
     onNotify: notify,
     labels: {
@@ -671,7 +663,7 @@ export function ArtifactViewer({
           onExportZip={() => void exportApi.exportZip()}
           onExportDiagramMmd={() => void exportApi.exportDiagramMmd()}
           onExportDiagramSvg={() => void exportApi.exportDiagramSvg()}
-          onExportDiagramPng={() => void exportApi.exportDiagramPng()}
+          onExportRaster={(format) => void exportApi.exportRaster(format)}
           onDownloadOriginal={() => void exportApi.downloadOriginal()}
           onDelete={() => void state.handleDelete()}
           t={t}
@@ -794,7 +786,6 @@ export function ArtifactViewer({
         activeRightRail={activeRightRail}
         onCloseHistory={() => chrome.setHistoryOpen(false)}
         onCloseComments={() => chrome.setCommentsOpen(false)}
-        onRenderedImageChange={setDiagramImage}
         onNotify={notify}
         t={t}
       />

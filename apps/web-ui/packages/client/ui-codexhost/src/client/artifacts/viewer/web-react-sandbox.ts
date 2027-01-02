@@ -150,6 +150,17 @@ export type ReadArtifactRelativeBytes = (
   signal: AbortSignal,
 ) => Promise<Uint8Array<ArrayBuffer>>;
 
+interface ReactModuleReader {
+  readonly readRelativeFile: ReadArtifactRelativeBytes;
+  readonly signal: AbortSignal;
+  readonly standalone: boolean;
+}
+
+interface ReactModuleEntry extends ReactModuleReader {
+  readonly entryPath: string;
+  readonly entryCode: string;
+}
+
 interface CollectedReactBundle {
   readonly entryKey: string;
   readonly modules: ReadonlyMap<string, string>;
@@ -174,8 +185,7 @@ function buildRelativeCandidates(resolvedPath: string): string[] {
 async function readRelativeWithCandidates(
   fromPath: string,
   specifier: string,
-  readRelativeFile: ReadArtifactRelativeBytes,
-  signal: AbortSignal,
+  reader: ReactModuleReader,
 ): Promise<{ readonly resolvedPath: string; readonly text: string } | null> {
   const baseResolved = resolveArtifactRelativePath(fromPath, specifier);
   if (baseResolved === null) {
@@ -183,23 +193,22 @@ async function readRelativeWithCandidates(
   }
   const candidates = buildRelativeCandidates(baseResolved);
   for (const candidate of candidates) {
-    signal.throwIfAborted();
+    reader.signal.throwIfAborted();
     try {
-      const bytes = await readRelativeFile(candidate, signal);
+      const bytes = await reader.readRelativeFile(candidate, reader.signal);
       return { resolvedPath: candidate, text: decodeText(bytes) };
     } catch {
-      // Try next candidate extension
+      reader.signal.throwIfAborted();
     }
   }
+  if (reader.standalone) {
+    throw new Error(`Cannot resolve local module "${specifier}" from "${fromPath}"`);
+  }
+  // Preview can still report the missing module through its runtime error boundary.
   return null;
 }
 
-async function collectReactModuleGraph(options: {
-  readonly entryPath: string;
-  readonly entryCode: string;
-  readonly readRelativeFile: ReadArtifactRelativeBytes;
-  readonly signal: AbortSignal;
-}): Promise<CollectedReactBundle> {
+async function collectReactModuleGraph(options: ReactModuleEntry): Promise<CollectedReactBundle> {
   const modules = new Map<string, string>();
   const aliases = new Map<string, Map<string, string>>();
   const stylesheets: string[] = [];
@@ -235,16 +244,8 @@ async function collectReactModuleGraph(options: {
     for (const specifier of transpiled.imports) {
       if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
       signal.throwIfAborted();
-      const loaded = await readRelativeWithCandidates(
-        modulePath,
-        specifier,
-        options.readRelativeFile,
-        options.signal,
-      );
-      if (loaded === null) {
-        // Leave unresolved so runtime throws a clear error caught by ErrorBoundary
-        continue;
-      }
+      const loaded = await readRelativeWithCandidates(modulePath, specifier, options);
+      if (loaded === null) continue;
       moduleAliases.set(specifier, loaded.resolvedPath);
       if (
         JS_LIKE_EXT_RE.test(loaded.resolvedPath) ||
@@ -527,20 +528,10 @@ ${registryScript}
 /**
  * Assemble a complete, offline-ready HTML document for a `.jsx` or `.tsx` Web Artifact entry.
  */
-export async function buildArtifactReactHtml(options: {
-  readonly entryCode: string;
-  readonly entryPath: string;
-  readonly readRelativeFile: ReadArtifactRelativeBytes;
-  readonly signal: AbortSignal;
-}): Promise<string> {
+export async function buildArtifactReactHtml(options: ReactModuleEntry): Promise<string> {
   const [runtimeSource, bundle] = await Promise.all([
     loadArtifactReactRuntimeSource(options.signal),
-    collectReactModuleGraph({
-      entryPath: options.entryPath,
-      entryCode: options.entryCode,
-      readRelativeFile: options.readRelativeFile,
-      signal: options.signal,
-    }),
+    collectReactModuleGraph(options),
   ]);
   const extraStyles = bundle.stylesheets
     .map((css) => `<style>${escapeInlineStyle(css)}</style>`)
@@ -570,12 +561,12 @@ export async function buildArtifactReactHtml(options: {
  * Transform an `.html` artifact containing `<script type="text/jsx|text/tsx|text/babel">` blocks
  * by transpiling inline JSX scripts and injecting the offline React 19 runtime on demand.
  */
-export async function transformInlineJsxHtml(options: {
-  readonly html: string;
-  readonly entryPath: string;
-  readonly readRelativeFile: ReadArtifactRelativeBytes;
-  readonly signal: AbortSignal;
-}): Promise<string> {
+export async function transformInlineJsxHtml(
+  options: ReactModuleReader & {
+    readonly html: string;
+    readonly entryPath: string;
+  },
+): Promise<string> {
   const runtimeSource = await loadArtifactReactRuntimeSource(options.signal);
   const relativeModules = new Map<string, string>();
   const relativeAliases = new Map<string, Map<string, string>>();
@@ -612,20 +603,14 @@ export async function transformInlineJsxHtml(options: {
     for (const specifier of transpiled.imports) {
       if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
       options.signal.throwIfAborted();
-      const loaded = await readRelativeWithCandidates(
-        options.entryPath,
-        specifier,
-        options.readRelativeFile,
-        options.signal,
-      );
+      const loaded = await readRelativeWithCandidates(options.entryPath, specifier, options);
       if (loaded === null) continue;
       rootAliases.set(specifier, loaded.resolvedPath);
       if (!relativeModules.has(loaded.resolvedPath)) {
         const subBundle = await collectReactModuleGraph({
+          ...options,
           entryPath: loaded.resolvedPath,
           entryCode: loaded.text,
-          readRelativeFile: options.readRelativeFile,
-          signal: options.signal,
         });
         for (const [k, v] of subBundle.modules) relativeModules.set(k, v);
         for (const [k, v] of subBundle.aliases) {

@@ -21,20 +21,33 @@ const MAX_JSON_TREE_CHARS = 2 * 1024 * 1024;
 export interface RenderDataArtifactOptions {
   readonly title: string;
   readonly entryPath: string;
-  readonly assetPath: string;
+  /** Omit for a single-file download with the original bytes embedded. */
+  readonly assetPath?: string | undefined;
   readonly mediaType: string;
   readonly bytes: Buffer;
 }
 
-function renderTabularDataHtml(params: {
-  readonly title: string;
-  readonly formatLabel: string;
+interface DataDownload {
   readonly assetPath: string;
-  readonly sheets: readonly ParsedTableSheet[];
-}): string {
+  readonly inlineBytes?: Buffer | undefined;
+}
+
+function dataDownloadHref({ assetPath, inlineBytes }: DataDownload): string {
+  return inlineBytes === undefined
+    ? escapeHtml(encodeRelativeHref(assetPath))
+    : `data:application/octet-stream;base64,${inlineBytes.toString("base64")}`;
+}
+
+function renderTabularDataHtml(
+  params: DataDownload & {
+    readonly title: string;
+    readonly formatLabel: string;
+    readonly sheets: readonly ParsedTableSheet[];
+  },
+): string {
   const safeTitle = escapeHtml(params.title);
   const safeFormat = escapeHtml(params.formatLabel);
-  const safeHref = escapeHtml(encodeRelativeHref(params.assetPath));
+  const safeHref = dataDownloadHref(params);
   const safeFileName = escapeHtml(baseFileName(params.assetPath));
   const firstSheet = params.sheets[0];
   const initialSummary = firstSheet
@@ -390,14 +403,15 @@ function renderTabularDataHtml(params: {
 `;
 }
 
-function renderJsonTreeHtml(params: {
-  readonly title: string;
-  readonly assetPath: string;
-  readonly value: unknown;
-  readonly byteLength: number;
-}): string {
+function renderJsonTreeHtml(
+  params: DataDownload & {
+    readonly title: string;
+    readonly value: unknown;
+    readonly byteLength: number;
+  },
+): string {
   const safeTitle = escapeHtml(params.title);
-  const safeHref = escapeHtml(encodeRelativeHref(params.assetPath));
+  const safeHref = dataDownloadHref(params);
   const safeFileName = escapeHtml(baseFileName(params.assetPath));
   const safeSize = escapeHtml(formatByteSize(params.byteLength));
 
@@ -693,17 +707,18 @@ function renderJsonTreeHtml(params: {
 `;
 }
 
-export function renderStructuredTextHtml(params: {
-  readonly title: string;
-  readonly formatLabel: string;
-  readonly assetPath: string;
-  readonly text: string;
-  readonly byteLength: number;
-  readonly notice?: string | undefined;
-}): string {
+export function renderStructuredTextHtml(
+  params: DataDownload & {
+    readonly title: string;
+    readonly formatLabel: string;
+    readonly text: string;
+    readonly byteLength: number;
+    readonly notice?: string | undefined;
+  },
+): string {
   const safeTitle = escapeHtml(params.title);
   const safeFormat = escapeHtml(params.formatLabel);
-  const safeHref = escapeHtml(encodeRelativeHref(params.assetPath));
+  const safeHref = dataDownloadHref(params);
   const safeFileName = escapeHtml(baseFileName(params.assetPath));
   const safeSize = escapeHtml(formatByteSize(params.byteLength));
   const truncated = params.text.length > MAX_INLINE_TEXT_PREVIEW_CHARS;
@@ -883,17 +898,18 @@ ${bannerHtml}
 `;
 }
 
-export function renderBinaryDataCardHtml(params: {
-  readonly title: string;
-  readonly formatLabel: string;
-  readonly assetPath: string;
-  readonly mediaType: string;
-  readonly byteLength: number;
-  readonly description: string;
-}): string {
+export function renderBinaryDataCardHtml(
+  params: DataDownload & {
+    readonly title: string;
+    readonly formatLabel: string;
+    readonly mediaType: string;
+    readonly byteLength: number;
+    readonly description: string;
+  },
+): string {
   const safeTitle = escapeHtml(params.title);
   const safeFormat = escapeHtml(params.formatLabel);
-  const safeHref = escapeHtml(encodeRelativeHref(params.assetPath));
+  const safeHref = dataDownloadHref(params);
   const safeFileName = escapeHtml(baseFileName(params.assetPath));
   const safeMime = escapeHtml(params.mediaType);
   const safeSize = escapeHtml(formatByteSize(params.byteLength));
@@ -969,6 +985,10 @@ export function renderBinaryDataCardHtml(params: {
  * (.csv, .tsv, .xlsx, .xls, .json, .yaml, .yml, .toml, .xml).
  */
 export function renderDataArtifactHtml(options: RenderDataArtifactOptions): string {
+  const download: DataDownload = {
+    assetPath: options.assetPath ?? options.entryPath,
+    inlineBytes: options.assetPath === undefined ? options.bytes : undefined,
+  };
   const lower = options.entryPath.trim().toLowerCase();
   const mime = options.mediaType.toLowerCase();
 
@@ -977,7 +997,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderTabularDataHtml({
       title: options.title,
       formatLabel: "CSV",
-      assetPath: options.assetPath,
+      ...download,
       sheets: [sheet],
     });
   }
@@ -987,7 +1007,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderTabularDataHtml({
       title: options.title,
       formatLabel: "TSV",
-      assetPath: options.assetPath,
+      ...download,
       sheets: [sheet],
     });
   }
@@ -999,7 +1019,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
         return renderTabularDataHtml({
           title: options.title,
           formatLabel: "XLSX",
-          assetPath: options.assetPath,
+          ...download,
           sheets,
         });
       }
@@ -1009,7 +1029,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderBinaryDataCardHtml({
       title: options.title,
       formatLabel: "XLSX",
-      assetPath: options.assetPath,
+      ...download,
       mediaType: options.mediaType,
       byteLength: options.bytes.byteLength,
       description:
@@ -1021,7 +1041,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderBinaryDataCardHtml({
       title: options.title,
       formatLabel: "XLS",
-      assetPath: options.assetPath,
+      ...download,
       mediaType: options.mediaType,
       byteLength: options.bytes.byteLength,
       description:
@@ -1037,7 +1057,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
         const parsed: unknown = JSON.parse(text);
         return renderJsonTreeHtml({
           title: options.title,
-          assetPath: options.assetPath,
+          ...download,
           value: parsed,
           byteLength: options.bytes.byteLength,
         });
@@ -1048,7 +1068,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderStructuredTextHtml({
       title: options.title,
       formatLabel: "JSON",
-      assetPath: options.assetPath,
+      ...download,
       text,
       byteLength: options.bytes.byteLength,
     });
@@ -1058,7 +1078,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderStructuredTextHtml({
       title: options.title,
       formatLabel: "YAML",
-      assetPath: options.assetPath,
+      ...download,
       text,
       byteLength: options.bytes.byteLength,
     });
@@ -1068,7 +1088,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderStructuredTextHtml({
       title: options.title,
       formatLabel: "TOML",
-      assetPath: options.assetPath,
+      ...download,
       text,
       byteLength: options.bytes.byteLength,
     });
@@ -1078,7 +1098,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
     return renderStructuredTextHtml({
       title: options.title,
       formatLabel: "XML",
-      assetPath: options.assetPath,
+      ...download,
       text,
       byteLength: options.bytes.byteLength,
     });
@@ -1087,7 +1107,7 @@ export function renderDataArtifactHtml(options: RenderDataArtifactOptions): stri
   return renderStructuredTextHtml({
     title: options.title,
     formatLabel: "DATA",
-    assetPath: options.assetPath,
+    ...download,
     text,
     byteLength: options.bytes.byteLength,
   });

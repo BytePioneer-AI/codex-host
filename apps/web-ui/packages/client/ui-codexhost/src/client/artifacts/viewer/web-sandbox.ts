@@ -115,21 +115,7 @@ function serializeThemeVars(vars: Readonly<Record<string, string>>): string {
     .join("");
 }
 
-function buildArtifactBridgeScript(
-  mountGeneration: number,
-  initialTheme: ArtifactWebThemeSnapshot,
-): string {
-  const cfg = escapeInlineJson({
-    hostChannel: ARTIFACT_WEB_HOST_CHANNEL,
-    frameChannel: ARTIFACT_WEB_FRAME_CHANNEL,
-    mountGeneration,
-    initialTheme,
-  });
-  return `<script>(function(){
-var cfg=${cfg};
-var pickMode=false;
-var hoverBox=null;
-(function installOpaqueSandboxShims(){
+const OPAQUE_SANDBOX_SHIMS = `(function installOpaqueSandboxShims(){
   try{
     var hp=window.History&&window.History.prototype;
     ["pushState","replaceState"].forEach(function(m){
@@ -182,6 +168,26 @@ var hoverBox=null;
     }catch(__){}
   }
 })();
+`;
+
+function buildArtifactBridgeScript(
+  mountGeneration: number | null,
+  initialTheme: ArtifactWebThemeSnapshot,
+): string {
+  if (mountGeneration === null) {
+    return `<script>${OPAQUE_SANDBOX_SHIMS}document.documentElement.setAttribute("data-theme",${escapeInlineJson(initialTheme.colorScheme)});</script>`;
+  }
+  const cfg = escapeInlineJson({
+    hostChannel: ARTIFACT_WEB_HOST_CHANNEL,
+    frameChannel: ARTIFACT_WEB_FRAME_CHANNEL,
+    mountGeneration,
+    initialTheme,
+  });
+  return `<script>(function(){
+var cfg=${cfg};
+var pickMode=false;
+var hoverBox=null;
+${OPAQUE_SANDBOX_SHIMS}
 function post(type,extra){
   try{
     var msg={channel:cfg.frameChannel,mountGeneration:cfg.mountGeneration,type:type};
@@ -357,7 +363,7 @@ function findRealOpenTagEndIndex(html: string, targetTag: "head" | "html"): numb
 /** Inject strict CSP, host theme vars, and artifact bridge into an HTML string before bundling. */
 export function injectArtifactWebHead(
   rawHtml: string,
-  mountGeneration: number,
+  mountGeneration: number | null,
   initialTheme: ArtifactWebThemeSnapshot,
 ): string {
   const varsCss = serializeThemeVars(initialTheme.vars);
@@ -423,6 +429,7 @@ interface InlineMediaContext {
     signal: AbortSignal,
   ) => Promise<Uint8Array<ArrayBuffer>>;
   readonly signal: AbortSignal;
+  readonly standalone: boolean;
   readonly cache: Map<string, string | null>;
   remainingBytes: number;
 }
@@ -440,14 +447,14 @@ async function resolveAssetAsDataUrl(
   try {
     const bytes = await ctx.readRelativeFile(resolved, ctx.signal);
     if (bytes.byteLength > ctx.remainingBytes) {
-      ctx.cache.set(resolved, null);
-      return null;
+      throw new Error(`Web artifact media exceeds its byte limit: ${resolved}`);
     }
     ctx.remainingBytes -= bytes.byteLength;
     const dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
     ctx.cache.set(resolved, dataUrl);
     return dataUrl;
-  } catch {
+  } catch (error) {
+    if (ctx.standalone) throw error;
     ctx.cache.set(resolved, null);
     return null;
   }
@@ -531,7 +538,8 @@ async function inlineHtmlRelativeMedia(
 export async function buildArtifactWebSrcDoc(options: {
   readonly entryHtmlBytes: Uint8Array<ArrayBuffer>;
   readonly entryPath: string;
-  readonly mountGeneration: number;
+  /** Standalone downloads have no parent Host to communicate with. */
+  readonly mountGeneration: number | null;
   readonly initialTheme: ArtifactWebThemeSnapshot;
   readonly readRelativeFile: (
     resolvedPath: string,
@@ -540,27 +548,29 @@ export async function buildArtifactWebSrcDoc(options: {
   readonly signal: AbortSignal;
 }): Promise<string> {
   const decodedEntry = decodeText(options.entryHtmlBytes);
+  const reader = {
+    readRelativeFile: options.readRelativeFile,
+    signal: options.signal,
+    standalone: options.mountGeneration === null,
+  };
   let rawHtml = decodedEntry;
   if (isReactWebEntryPath(options.entryPath)) {
     const { buildArtifactReactHtml } = await import("./web-react-sandbox.ts");
     rawHtml = await buildArtifactReactHtml({
+      ...reader,
       entryCode: decodedEntry,
       entryPath: options.entryPath,
-      readRelativeFile: options.readRelativeFile,
-      signal: options.signal,
     });
   } else if (hasInlineJsxScript(decodedEntry)) {
     const { transformInlineJsxHtml } = await import("./web-react-sandbox.ts");
     rawHtml = await transformInlineJsxHtml({
+      ...reader,
       html: decodedEntry,
       entryPath: options.entryPath,
-      readRelativeFile: options.readRelativeFile,
-      signal: options.signal,
     });
   }
   const mediaCtx: InlineMediaContext = {
-    readRelativeFile: options.readRelativeFile,
-    signal: options.signal,
+    ...reader,
     cache: new Map(),
     remainingBytes: MAX_INLINE_MEDIA_TOTAL_BYTES,
   };
@@ -592,7 +602,7 @@ export async function buildArtifactWebSrcDoc(options: {
     }
     return {
       absolutePath: resolved,
-      version: String(options.mountGeneration),
+      version: String(options.mountGeneration ?? "offline"),
       bytes: data.byteLength,
       offset: 0,
       data,

@@ -153,7 +153,10 @@ export function PhoneSidebarView({
     if (!mounted) {
       snapshotRef.current = { title: "", children: null };
     }
-  }, [mounted]);
+    if (!open && !mounted) {
+      onExitCompleteRef.current?.();
+    }
+  }, [open, mounted]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -243,7 +246,6 @@ export function PhoneSidebarView({
         controller.cancelAndReset();
         setMounted(false);
         setLeaving(false);
-        onExitCompleteRef.current?.();
         return;
       }
       const handoff = exitHandoffRef.current;
@@ -251,7 +253,6 @@ export function PhoneSidebarView({
       controller.playExit(handoff, () => {
         setMounted(false);
         setLeaving(false);
-        onExitCompleteRef.current?.();
       });
     }
   }, [mounted, open, leaving, drawerOpen, target]);
@@ -267,7 +268,6 @@ export function PhoneSidebarView({
       motionRef.current?.cancelAndReset();
       setMounted(false);
       setLeaving(false);
-      onExitCompleteRef.current?.();
     }
   }, [drawerOpen, open, leaving]);
 

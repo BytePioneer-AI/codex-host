@@ -7,7 +7,11 @@
  */
 
 import { projectMomentum, rubberBand } from "./gesture-physics.ts";
-import { computeSpringCurve, prefersReducedMotion } from "./gesture-spring.ts";
+import {
+  computeSpringCurve,
+  prefersReducedMotion,
+  type SpringCurveOptions,
+} from "./gesture-spring.ts";
 import { triggerMobileHapticImpact } from "./mobile-haptics.ts";
 
 export const SIDEBAR_VIEW_UNDERLAY_PARALLAX = 0.24;
@@ -18,6 +22,7 @@ const EDGE_SLOPE_RATIO = 0.85;
 const VELOCITY_WINDOW_MS = 90;
 const SWIPE_DECELERATION_RATE = 0.992;
 const REDUCED_MOTION_FADE_MS = 120;
+const COMMIT_RECOVERY_DELAY_MS = 120;
 const RIGHT_GUTTER_PX = 8;
 
 const PROTECTED_TARGET_SELECTOR =
@@ -45,15 +50,16 @@ export function computeSidebarUnderlayOffset(width: number, progress: number): n
   return -Math.round(width * SIDEBAR_VIEW_UNDERLAY_PARALLAX * clamped * 2) / 2;
 }
 
+function tx(px: number): string {
+  return `translate3d(${Math.round(px * 2) / 2}px, 0, 0)`;
+}
+
 function hasHorizontalScrollLeft(target: Element, boundary: HTMLElement): boolean {
-  for (
-    let node: Element | null = target;
-    node !== null && node !== boundary;
-    node = node.parentElement
-  ) {
+  for (let node: Element | null = target; node && node !== boundary; node = node.parentElement) {
     if (node.scrollWidth <= node.clientWidth + 1) continue;
-    const overflow = getComputedStyle(node).overflowX;
-    if (/^(auto|scroll)$/.test(overflow) && node.scrollLeft > 1) return true;
+    if (/^(auto|scroll)$/.test(getComputedStyle(node).overflowX) && node.scrollLeft > 1) {
+      return true;
+    }
   }
   return false;
 }
@@ -62,8 +68,7 @@ export function resolveSidebarUnderlay(
   target: HTMLElement,
   layer: HTMLElement,
 ): HTMLElement | null {
-  let prev = layer.previousElementSibling;
-  while (prev !== null) {
+  for (let prev = layer.previousElementSibling; prev !== null; prev = prev.previousElementSibling) {
     if (
       prev instanceof HTMLElement &&
       prev.hasAttribute("data-phone-sidebar-layer") &&
@@ -72,7 +77,6 @@ export function resolveSidebarUnderlay(
       const prevView = prev.querySelector<HTMLElement>("[data-phone-sidebar-view]");
       if (prevView !== null) return prevView;
     }
-    prev = prev.previousElementSibling;
   }
   return target.parentElement?.querySelector<HTMLElement>("[data-phone-sidebar-content]") ?? null;
 }
@@ -100,14 +104,14 @@ export function createSidebarViewMotion({
   let width = 0;
   let slideWidth = 0;
   let currentX = 0;
-  let viewAnim: Animation | null = null;
-  let underlayAnim: Animation | null = null;
-  let scrimAnim: Animation | null = null;
+  let activeAnims: Animation[] = [];
   let activeUnderlay: HTMLElement | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let commitRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let animGen = 0;
   let exiting = false;
   let disposed = false;
+  let listenersAttached = false;
 
   let gesture: {
     id: number;
@@ -118,22 +122,21 @@ export function createSidebarViewMotion({
     underlay: HTMLElement | null;
     samples: { x: number; time: number }[];
   } | null = null;
-  let touchMoveAttached = false;
-  let touchEndAttached = false;
 
   const setViewState = (state: "entering" | "settled" | "dragging" | "leaving"): void => {
     view.setAttribute("data-phone-sidebar-view", state);
   };
 
-  const measureWidth = (): number => {
-    const measured = view.offsetWidth || target.offsetWidth || 300;
-    width = measured;
-    slideWidth = measured + RIGHT_GUTTER_PX;
-    return measured;
+  const measureWidth = (): void => {
+    width = view.offsetWidth || target.offsetWidth || 300;
+    slideWidth = width + RIGHT_GUTTER_PX;
   };
 
+  const progressFor = (x: number): number =>
+    slideWidth > 0 ? Math.max(0, Math.min(1, 1 - x / slideWidth)) : 1;
+
   const readLiveX = (): number => {
-    if (viewAnim === null || typeof getComputedStyle !== "function") return currentX;
+    if (activeAnims.length === 0 || typeof getComputedStyle !== "function") return currentX;
     try {
       const tr = getComputedStyle(view).transform;
       if (tr && tr !== "none" && typeof DOMMatrixReadOnly !== "undefined") {
@@ -146,302 +149,193 @@ export function createSidebarViewMotion({
     return currentX;
   };
 
-  const clearSettleTimer = (): void => {
-    if (settleTimer !== null) {
-      clearTimeout(settleTimer);
-      settleTimer = null;
+  const clearRecoveryTimer = (): void => {
+    if (commitRecoveryTimer !== null) {
+      clearTimeout(commitRecoveryTimer);
+      commitRecoveryTimer = null;
     }
   };
 
   const stopAnimations = (captureLive: boolean): void => {
-    if (captureLive && viewAnim !== null) {
-      currentX = readLiveX();
-    }
+    if (captureLive && activeAnims.length > 0) currentX = readLiveX();
     animGen += 1;
-    clearSettleTimer();
-    if (viewAnim !== null) {
-      viewAnim.onfinish = null;
-      viewAnim.oncancel = null;
-      viewAnim.cancel();
-      viewAnim = null;
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
     }
-    if (underlayAnim !== null) {
-      underlayAnim.onfinish = null;
-      underlayAnim.oncancel = null;
-      underlayAnim.cancel();
-      underlayAnim = null;
+    for (const anim of activeAnims) {
+      anim.onfinish = null;
+      anim.oncancel = null;
+      anim.cancel();
     }
-    if (scrimAnim !== null) {
-      scrimAnim.onfinish = null;
-      scrimAnim.oncancel = null;
-      scrimAnim.cancel();
-      scrimAnim = null;
-    }
+    activeAnims = [];
   };
 
   const clearInlineStyles = (underlay: HTMLElement | null): void => {
     view.style.removeProperty("transform");
     view.style.removeProperty("opacity");
     scrim.style.removeProperty("opacity");
-    if (underlay !== null) {
-      underlay.style.removeProperty("transform");
-      underlay.style.removeProperty("opacity");
-    }
+    underlay?.style.removeProperty("transform");
+    underlay?.style.removeProperty("opacity");
   };
 
   const paintDrag = (x: number, underlay: HTMLElement | null): void => {
     currentX = x;
-    const progress = slideWidth > 0 ? Math.max(0, Math.min(1, 1 - x / slideWidth)) : 1;
-    const rx = Math.round(x * 2) / 2;
-    view.style.transform = `translate3d(${rx}px, 0, 0)`;
+    const progress = progressFor(x);
+    view.style.transform = tx(x);
     if (underlay !== null) {
-      const ux = computeSidebarUnderlayOffset(width, progress);
-      underlay.style.transform = `translate3d(${ux}px, 0, 0)`;
+      underlay.style.transform = tx(computeSidebarUnderlayOffset(width, progress));
     }
     scrim.style.opacity = String(Math.round(progress * 1000) / 1000);
+  };
+
+  const runTransition = (
+    fromX: number,
+    toX: number,
+    vxPxPerSec: number,
+    spring: SpringCurveOptions,
+    underlay: HTMLElement | null,
+    reducedFade: { from: number; to: number } | null,
+    onDone: () => void,
+  ): void => {
+    stopAnimations(false);
+    const reduced = prefersReducedMotion();
+    const canWaapi = typeof view.animate === "function";
+    if (
+      !canWaapi ||
+      (!reduced && Math.abs(toX - fromX) < 0.5) ||
+      (reduced && reducedFade === null)
+    ) {
+      currentX = toX;
+      onDone();
+      return;
+    }
+
+    const gen = ++animGen;
+    const finish = (): void => {
+      if (gen !== animGen || disposed) return;
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      activeAnims = [];
+      onDone();
+    };
+
+    try {
+      if (reduced && reducedFade !== null) {
+        view.style.opacity = String(reducedFade.to);
+        const fade = view.animate([{ opacity: reducedFade.from }, { opacity: reducedFade.to }], {
+          duration: REDUCED_MOTION_FADE_MS,
+          easing: "ease-out",
+        });
+        activeAnims = [fade];
+        fade.onfinish = finish;
+        settleTimer = setTimeout(finish, REDUCED_MOTION_FADE_MS + 60);
+        return;
+      }
+
+      const fromP = progressFor(fromX);
+      const toP = progressFor(toX);
+      const { duration, easing } = computeSpringCurve(toX - fromX, vxPxPerSec, spring);
+      const endUnderlay = computeSidebarUnderlayOffset(width, toP);
+      currentX = toX;
+      view.style.transform = tx(toX);
+      if (underlay !== null) underlay.style.transform = tx(endUnderlay);
+      scrim.style.opacity = String(toP);
+
+      const primary = view.animate([{ transform: tx(fromX) }, { transform: tx(toX) }], {
+        duration,
+        easing,
+      });
+      const anims: Animation[] = [primary];
+      if (underlay !== null && typeof underlay.animate === "function") {
+        anims.push(
+          underlay.animate(
+            [
+              { transform: tx(computeSidebarUnderlayOffset(width, fromP)) },
+              { transform: tx(endUnderlay) },
+            ],
+            { duration, easing },
+          ),
+        );
+      }
+      if (typeof scrim.animate === "function") {
+        anims.push(scrim.animate([{ opacity: fromP }, { opacity: toP }], { duration, easing }));
+      }
+      activeAnims = anims;
+      primary.onfinish = finish;
+      settleTimer = setTimeout(finish, duration + 90);
+    } catch {
+      finish();
+    }
+  };
+
+  const settleAsOpen = (underlay: HTMLElement | null): void => {
+    currentX = 0;
+    setViewState("settled");
+    clearInlineStyles(underlay);
   };
 
   const springBackToSettled = (fromX: number, vxPxPerSec: number): void => {
     const underlay = activeUnderlay ?? resolveSidebarUnderlay(target, layer);
     activeUnderlay = underlay;
     measureWidth();
-    stopAnimations(false);
-    const reduced = prefersReducedMotion();
-    const canWaapi =
-      !reduced &&
-      Math.abs(fromX) >= 0.5 &&
-      typeof view.animate === "function" &&
-      typeof scrim.animate === "function";
-
-    if (!canWaapi) {
-      currentX = 0;
-      setViewState("settled");
-      clearInlineStyles(underlay);
-      return;
-    }
-
-    const startP = slideWidth > 0 ? Math.max(0, Math.min(1, 1 - fromX / slideWidth)) : 1;
-    const { duration, easing } = computeSpringCurve(-fromX, vxPxPerSec, {
-      omegaN: 21,
-      zeta: 0.96,
-      minSec: 0.2,
-      maxSec: 0.34,
-    });
-    const gen = ++animGen;
-    currentX = 0;
-    view.style.transform = "translate3d(0px, 0, 0)";
-    if (underlay !== null) {
-      underlay.style.transform = `translate3d(${computeSidebarUnderlayOffset(width, 1)}px, 0, 0)`;
-    }
-    scrim.style.opacity = "1";
-
-    const finish = (): void => {
-      if (gen !== animGen || disposed) return;
-      clearSettleTimer();
-      viewAnim = null;
-      underlayAnim = null;
-      scrimAnim = null;
-      setViewState("settled");
-      clearInlineStyles(underlay);
-    };
-
-    try {
-      viewAnim = view.animate(
-        [
-          { transform: `translate3d(${Math.round(fromX * 2) / 2}px, 0, 0)` },
-          { transform: "translate3d(0px, 0, 0)" },
-        ],
-        { duration, easing },
-      );
-      if (underlay !== null && typeof underlay.animate === "function") {
-        underlayAnim = underlay.animate(
-          [
-            { transform: `translate3d(${computeSidebarUnderlayOffset(width, startP)}px, 0, 0)` },
-            { transform: `translate3d(${computeSidebarUnderlayOffset(width, 1)}px, 0, 0)` },
-          ],
-          { duration, easing },
-        );
-      }
-      scrimAnim = scrim.animate([{ opacity: startP }, { opacity: 1 }], { duration, easing });
-      viewAnim.onfinish = finish;
-      settleTimer = setTimeout(finish, duration + 90);
-    } catch {
-      finish();
-    }
+    runTransition(
+      fromX,
+      0,
+      vxPxPerSec,
+      { omegaN: 21, zeta: 0.96, minSec: 0.2, maxSec: 0.34 },
+      underlay,
+      null,
+      () => settleAsOpen(underlay),
+    );
   };
 
   const playEnter = (): void => {
     exiting = false;
+    clearRecoveryTimer();
     measureWidth();
     const underlay = resolveSidebarUnderlay(target, layer);
     activeUnderlay = underlay;
-    stopAnimations(false);
     setViewState("entering");
-
-    if (typeof view.animate !== "function") {
-      currentX = 0;
-      setViewState("settled");
-      clearInlineStyles(underlay);
-      return;
-    }
-
-    const reduced = prefersReducedMotion();
-    const gen = ++animGen;
-    currentX = 0;
-
-    const finish = (): void => {
-      if (gen !== animGen || disposed) return;
-      clearSettleTimer();
-      viewAnim = null;
-      underlayAnim = null;
-      scrimAnim = null;
-      setViewState("settled");
-      clearInlineStyles(underlay);
-    };
-
-    if (reduced) {
-      try {
-        viewAnim = view.animate([{ opacity: 0 }, { opacity: 1 }], {
-          duration: REDUCED_MOTION_FADE_MS,
-          easing: "ease-out",
-        });
-        viewAnim.onfinish = finish;
-        settleTimer = setTimeout(finish, REDUCED_MOTION_FADE_MS + 60);
-      } catch {
-        finish();
-      }
-      return;
-    }
-
-    const { duration, easing } = computeSpringCurve(-slideWidth, 0, {
-      omegaN: 19.5,
-      zeta: 0.98,
-      minSec: 0.24,
-      maxSec: 0.36,
-    });
-    const endUnderlay = computeSidebarUnderlayOffset(width, 1);
-    view.style.transform = "translate3d(0px, 0, 0)";
-    if (underlay !== null) {
-      underlay.style.transform = `translate3d(${endUnderlay}px, 0, 0)`;
-    }
-    scrim.style.opacity = "1";
-
-    try {
-      viewAnim = view.animate(
-        [
-          { transform: `translate3d(${slideWidth}px, 0, 0)` },
-          { transform: "translate3d(0px, 0, 0)" },
-        ],
-        { duration, easing },
-      );
-      if (underlay !== null && typeof underlay.animate === "function") {
-        underlayAnim = underlay.animate(
-          [
-            { transform: "translate3d(0px, 0, 0)" },
-            { transform: `translate3d(${endUnderlay}px, 0, 0)` },
-          ],
-          { duration, easing },
-        );
-      }
-      scrimAnim = scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing });
-      viewAnim.onfinish = finish;
-      settleTimer = setTimeout(finish, duration + 90);
-    } catch {
-      finish();
-    }
+    runTransition(
+      slideWidth,
+      0,
+      0,
+      { omegaN: 19.5, zeta: 0.98, minSec: 0.24, maxSec: 0.36 },
+      underlay,
+      { from: 0, to: 1 },
+      () => settleAsOpen(underlay),
+    );
   };
 
   const playExit = (handoff: SidebarExitHandoff | null, onDone: () => void): void => {
     exiting = true;
-    detachActiveTouchListeners();
+    clearRecoveryTimer();
+    detachTouchListeners();
     gesture = null;
     measureWidth();
     const underlay = activeUnderlay ?? resolveSidebarUnderlay(target, layer);
     activeUnderlay = underlay;
 
-    const startX = handoff !== null ? handoff.fromX : readLiveX();
-    const vxPxPerSec = handoff?.vxPxPerSec ?? 0;
-    stopAnimations(false);
+    // If a recovery animation is already moving the view, start from its live on-screen position.
+    const fromLive = activeAnims.length > 0;
+    const startX = fromLive ? readLiveX() : (handoff?.fromX ?? currentX);
+    const vxPxPerSec = fromLive ? 0 : (handoff?.vxPxPerSec ?? 0);
     setViewState("leaving");
-
-    if (typeof view.animate !== "function") {
-      clearInlineStyles(underlay);
-      onDone();
-      return;
-    }
-
-    const reduced = prefersReducedMotion();
-    const gen = ++animGen;
-
-    const finish = (): void => {
-      if (gen !== animGen || disposed) return;
-      clearSettleTimer();
-      viewAnim = null;
-      underlayAnim = null;
-      scrimAnim = null;
-      clearInlineStyles(underlay);
-      onDone();
-    };
-
-    if (reduced) {
-      view.style.opacity = "0";
-      try {
-        viewAnim = view.animate([{ opacity: 1 }, { opacity: 0 }], {
-          duration: REDUCED_MOTION_FADE_MS,
-          easing: "ease-out",
-        });
-        viewAnim.onfinish = finish;
-        settleTimer = setTimeout(finish, REDUCED_MOTION_FADE_MS + 60);
-      } catch {
-        finish();
-      }
-      return;
-    }
-
-    const remaining = slideWidth - startX;
-    if (remaining < 1) {
-      clearInlineStyles(underlay);
-      onDone();
-      return;
-    }
-
-    const startP = slideWidth > 0 ? Math.max(0, Math.min(1, 1 - startX / slideWidth)) : 1;
-    const { duration, easing } = computeSpringCurve(remaining, vxPxPerSec, {
-      omegaN: 20,
-      zeta: 0.98,
-      minSec: 0.2,
-      maxSec: 0.34,
-    });
-
-    view.style.transform = `translate3d(${slideWidth}px, 0, 0)`;
-    if (underlay !== null) {
-      underlay.style.transform = "translate3d(0px, 0, 0)";
-    }
-    scrim.style.opacity = "0";
-
-    try {
-      viewAnim = view.animate(
-        [
-          { transform: `translate3d(${Math.round(startX * 2) / 2}px, 0, 0)` },
-          { transform: `translate3d(${slideWidth}px, 0, 0)` },
-        ],
-        { duration, easing },
-      );
-      if (underlay !== null && typeof underlay.animate === "function") {
-        underlayAnim = underlay.animate(
-          [
-            { transform: `translate3d(${computeSidebarUnderlayOffset(width, startP)}px, 0, 0)` },
-            { transform: "translate3d(0px, 0, 0)" },
-          ],
-          { duration, easing },
-        );
-      }
-      scrimAnim = scrim.animate([{ opacity: startP }, { opacity: 0 }], { duration, easing });
-      viewAnim.onfinish = finish;
-      settleTimer = setTimeout(finish, duration + 90);
-    } catch {
-      finish();
-    }
+    runTransition(
+      startX,
+      slideWidth,
+      vxPxPerSec,
+      { omegaN: 20, zeta: 0.98, minSec: 0.2, maxSec: 0.34 },
+      underlay,
+      { from: 1, to: 0 },
+      () => {
+        clearInlineStyles(underlay);
+        onDone();
+      },
+    );
   };
 
   // --- Left-edge interactive swipe-back ---
@@ -454,34 +348,41 @@ export function createSidebarViewMotion({
     return null;
   };
 
+  const detachTouchListeners = (): void => {
+    if (!listenersAttached) return;
+    listenersAttached = false;
+    const doc = view.ownerDocument;
+    doc.removeEventListener("touchmove", onTouchMove, true);
+    doc.removeEventListener("touchend", onTouchEnd, true);
+    doc.removeEventListener("touchcancel", onTouchCancel, true);
+  };
+
+  const cancelGesture = (): void => {
+    const active = gesture;
+    if (active === null) return;
+    gesture = null;
+    detachTouchListeners();
+    if (active.claimed && !exiting) springBackToSettled(currentX, 0);
+  };
+
   const onTouchMove = (event: TouchEvent): void => {
     const active = gesture;
     if (active === null || exiting) return;
-    if (event.touches.length !== 1) {
-      cancelGesture();
-      return;
-    }
+    if (event.touches.length !== 1) return cancelGesture();
     const touch = findTouch(event.touches, active.id);
-    if (touch === null) {
-      cancelGesture();
-      return;
-    }
+    if (touch === null) return cancelGesture();
+
     const dx = touch.clientX - active.startX;
     const dy = Math.abs(touch.clientY - active.startY);
-
     if (!active.claimed) {
-      if (dy > EDGE_DRAG_THRESHOLD_PX && dy >= Math.abs(dx) / EDGE_SLOPE_RATIO) {
-        cancelGesture();
-        return;
-      }
-      if (dx < -EDGE_DRAG_THRESHOLD_PX) {
-        cancelGesture();
-        return;
+      if (
+        (dy > EDGE_DRAG_THRESHOLD_PX && dy >= Math.abs(dx) / EDGE_SLOPE_RATIO) ||
+        dx < -EDGE_DRAG_THRESHOLD_PX
+      ) {
+        return cancelGesture();
       }
       if (dx < EDGE_DRAG_THRESHOLD_PX || dx < dy * EDGE_SLOPE_RATIO) {
-        if (dx > 2 && dx >= dy * EDGE_SLOPE_RATIO && event.cancelable) {
-          event.preventDefault();
-        }
+        if (dx > 2 && dx >= dy * EDGE_SLOPE_RATIO && event.cancelable) event.preventDefault();
         return;
       }
       active.claimed = true;
@@ -509,15 +410,12 @@ export function createSidebarViewMotion({
   const onTouchEnd = (event: TouchEvent): void => {
     const active = gesture;
     if (active === null) return;
-    const touch = findTouch(event.changedTouches, active.id);
-    if (touch === null && event.touches.length > 0) return;
-    detachActiveTouchListeners();
+    if (findTouch(event.changedTouches, active.id) === null && event.touches.length > 0) return;
+    detachTouchListeners();
     gesture = null;
 
     if (!active.claimed) {
-      if (viewAnim === null && currentX > 0.5) {
-        springBackToSettled(currentX, 0);
-      }
+      if (activeAnims.length === 0 && currentX > 0.5) springBackToSettled(currentX, 0);
       return;
     }
 
@@ -530,63 +428,37 @@ export function createSidebarViewMotion({
 
     if (shouldCommitSidebarSwipeBack(currentX, vx, slideWidth)) {
       triggerMobileHapticImpact("light");
-      const handoff: SidebarExitHandoff = { fromX: currentX, vxPxPerSec: vx * 1000 };
-      onCommitSwipeBack(handoff);
-      // If the owner refuses to close (e.g. unsaved guard), recover cleanly on the next frame.
-      requestAnimationFrame(() => {
-        if (!exiting && !disposed && gesture === null && viewAnim === null) {
+      onCommitSwipeBack({ fromX: currentX, vxPxPerSec: vx * 1000 });
+      // Allow deferred React/transition closes to commit before springing back on a refused close.
+      commitRecoveryTimer = setTimeout(() => {
+        commitRecoveryTimer = null;
+        if (!exiting && !disposed && gesture === null && activeAnims.length === 0) {
           springBackToSettled(currentX, 0);
         }
-      });
+      }, COMMIT_RECOVERY_DELAY_MS);
     } else {
       springBackToSettled(currentX, vx * 1000);
     }
   };
 
-  const onTouchCancel = (): void => {
-    cancelGesture();
-  };
-
-  const detachActiveTouchListeners = (): void => {
-    const doc = view.ownerDocument;
-    if (touchMoveAttached) {
-      touchMoveAttached = false;
-      doc.removeEventListener("touchmove", onTouchMove, true);
-    }
-    if (touchEndAttached) {
-      touchEndAttached = false;
-      doc.removeEventListener("touchend", onTouchEnd, true);
-      doc.removeEventListener("touchcancel", onTouchCancel, true);
-    }
-  };
-
-  const cancelGesture = (): void => {
-    const active = gesture;
-    if (active === null) return;
-    gesture = null;
-    detachActiveTouchListeners();
-    if (active.claimed && !exiting) {
-      springBackToSettled(currentX, 0);
-    }
-  };
+  const onTouchCancel = (): void => cancelGesture();
 
   const onTouchStart = (event: TouchEvent): void => {
     if (exiting || disposed || event.touches.length !== 1) return;
-    // Ignore when another child subview sits on top of this view.
     if (layer.nextElementSibling?.hasAttribute("data-phone-sidebar-layer")) return;
     const touch = event.touches.item(0);
-    if (touch === null) return;
     const origin = event.target;
-    if (!(origin instanceof Element)) return;
+    if (touch === null || !(origin instanceof Element)) return;
     if (origin.closest(PROTECTED_TARGET_SELECTOR) !== null) return;
     if (hasHorizontalScrollLeft(origin, view)) return;
 
     const rect = view.getBoundingClientRect();
     if (touch.clientX - rect.left > SIDEBAR_VIEW_EDGE_ZONE_PX) return;
 
+    clearRecoveryTimer();
     measureWidth();
     let baseX = 0;
-    if (viewAnim !== null) {
+    if (activeAnims.length > 0) {
       stopAnimations(true);
       baseX = Math.max(0, currentX);
       paintDrag(baseX, activeUnderlay ?? resolveSidebarUnderlay(target, layer));
@@ -602,13 +474,10 @@ export function createSidebarViewMotion({
       samples: [{ x: baseX, time: event.timeStamp }],
     };
 
-    const doc = view.ownerDocument;
-    if (!touchMoveAttached) {
-      touchMoveAttached = true;
+    if (!listenersAttached) {
+      listenersAttached = true;
+      const doc = view.ownerDocument;
       doc.addEventListener("touchmove", onTouchMove, { passive: false, capture: true });
-    }
-    if (!touchEndAttached) {
-      touchEndAttached = true;
       doc.addEventListener("touchend", onTouchEnd, true);
       doc.addEventListener("touchcancel", onTouchCancel, true);
     }
@@ -617,7 +486,8 @@ export function createSidebarViewMotion({
   view.addEventListener("touchstart", onTouchStart, { passive: true });
 
   const cancelAndReset = (): void => {
-    detachActiveTouchListeners();
+    clearRecoveryTimer();
+    detachTouchListeners();
     gesture = null;
     stopAnimations(false);
     clearInlineStyles(activeUnderlay ?? resolveSidebarUnderlay(target, layer));

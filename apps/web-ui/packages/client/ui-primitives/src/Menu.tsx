@@ -398,6 +398,10 @@ export function Menu({
 }) {
   const phoneSidebar = usePhoneSidebar();
   const phoneView = phoneSidebar !== null && phoneSidebarTitle !== undefined;
+  // Mount PhoneSidebarView only while open or exiting so closed sidebar rows carry zero hook/effect overhead.
+  const [phoneViewMounted, setPhoneViewMounted] = useState(false);
+  if (phoneView && open && !phoneViewMounted) setPhoneViewMounted(true);
+  if (!phoneView && phoneViewMounted) setPhoneViewMounted(false);
   const anchoredPortal = portal && !phoneView;
   const rootRef = useRef<HTMLSpanElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -1206,20 +1210,23 @@ export function Menu({
       }
     >
       {anchor}
-      {phoneView ? (
-        <PhoneSidebarView
-          open={open}
-          title={phoneSidebarTitle!}
-          onBack={onClose}
-          footerBackLabel={phoneSidebarFooterBackLabel}
-        >
-          {list}
-        </PhoneSidebarView>
-      ) : portal ? (
-        list !== false && createPortal(list, portalContainer)
-      ) : (
-        list
-      )}
+      {phoneView
+        ? (open || phoneViewMounted) && (
+            <PhoneSidebarView
+              open={open}
+              title={phoneSidebarTitle!}
+              onBack={onClose}
+              onExitComplete={() => {
+                if (!openRef.current) setPhoneViewMounted(false);
+              }}
+              footerBackLabel={phoneSidebarFooterBackLabel}
+            >
+              {list}
+            </PhoneSidebarView>
+          )
+        : portal
+          ? list !== false && createPortal(list, portalContainer)
+          : list}
     </span>
   );
 }

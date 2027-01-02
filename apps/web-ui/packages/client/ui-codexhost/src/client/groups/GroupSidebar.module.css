@@ -593,7 +593,7 @@
     transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
   }
 
-  .heading:active {
+  .heading:active:not(:has(button:active)) {
     background: var(--dsw-alias-interactive-bg-active);
     transition-duration: 0ms;
   }
@@ -632,7 +632,7 @@
     transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
   }
 
-  .row:active {
+  .row:active:not(:has(button:active)) {
     background: var(--dsw-alias-interactive-bg-active);
     transition-duration: 0ms;
   }

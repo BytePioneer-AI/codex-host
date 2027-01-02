@@ -708,11 +708,11 @@
     transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
   }
 
-  .rootGroupRow:active,
-  .repoRow:active,
-  .dirRow:active,
-  .fileRow:active,
-  .worktreeRow:active {
+  .rootGroupRow:active:not(:has(button:active)),
+  .repoRow:active:not(:has(button:active)),
+  .dirRow:active:not(:has(button:active)),
+  .fileRow:active:not(:has(button:active)),
+  .worktreeRow:active:not(:has(button:active)) {
     background: var(--dsw-alias-interactive-bg-active);
     transition-duration: 0ms;
   }

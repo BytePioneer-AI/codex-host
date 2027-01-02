@@ -709,6 +709,13 @@
     font-size: var(--dsw-font-base-16-font-size);
   }
 
+  .iconBtn {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+@media (pointer: coarse) {
   .searchClear {
     position: relative;
     transition:
@@ -749,7 +756,7 @@
     transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
   }
 
-  .rowPrimary:active,
+  .rowPrimary:active:not(:has(button:active, a:active)),
   .targetLink:active {
     background: var(--dsw-alias-interactive-bg-active);
     transition-duration: 0ms;

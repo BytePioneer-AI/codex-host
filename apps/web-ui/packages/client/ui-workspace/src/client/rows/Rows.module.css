@@ -1264,7 +1264,7 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
 }
 
-:global([data-phone-drawer]) :is(.projectRow, .sessionRow):active {
+:global([data-phone-drawer]) :is(.projectRow, .sessionRow):active:not(:has(button:active)) {
   --dsh-row-surface: var(--dsw-alias-interactive-bg-active);
   transition-duration: 0ms;
 }

@@ -551,10 +551,10 @@
 
   .itemIcon,
   .compactList .itemIcon {
+    width: 18px;
+    height: 18px;
     min-width: 18px;
     min-height: 18px;
-    width: auto;
-    height: auto;
   }
 
   .itemIcon svg,

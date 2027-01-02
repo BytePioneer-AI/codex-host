@@ -134,9 +134,13 @@
 }
 
 @media (pointer: coarse) {
-  /* Keep compact visual heights while expanding vertical touch hit targets to >=44px. */
-  .button {
+  /* Zero-specificity :where() so caller rules like position: absolute (TerminalGuide .main)
+     or custom ::after pseudo-elements (RolesPage .newButton, infoButton, trigger) always win. */
+  :where(.button) {
     position: relative;
+  }
+
+  .button {
     transition:
       background-color var(--dsw-duration-fast) var(--dsw-ease-out),
       color var(--dsw-duration-fast) var(--dsw-ease-out),
@@ -149,13 +153,13 @@
     transition-duration: 0ms;
   }
 
-  .md::after {
+  :where(.md)::after {
     content: "";
     position: absolute;
     inset: -4px 0;
   }
 
-  .sm::after {
+  :where(.sm)::after {
     content: "";
     position: absolute;
     inset: -8px 0;

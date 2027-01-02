@@ -1392,63 +1392,17 @@
 }
 
 @media (pointer: coarse) {
-  .navTabs {
-    --dsh-st-h: 44px;
-  }
-
   .headerActionButton,
   .filterButton,
   .cardActionBtn,
   .archivedTrigger {
     min-height: 44px;
     height: 44px;
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .headerActionButton:active:not(:disabled),
-  .filterButton:active:not(:disabled),
-  .cardActionBtn:active:not(:disabled),
-  .archivedTrigger:active:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-active);
-    transform: scale(var(--dsw-press-scale));
-    transition-duration: 0ms;
   }
 
   .iconButton {
     width: 44px;
     height: 44px;
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .iconButton:active:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-active);
-    color: var(--dsw-alias-label-primary);
-    transform: scale(var(--dsw-press-scale-sm));
-    transition-duration: 0ms;
-  }
-
-  .searchClear {
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .searchClear::after {
-    content: "";
-    position: absolute;
-    inset: -13px -10px;
-  }
-
-  .searchClear:active {
-    background: var(--dsw-alias-interactive-bg-active);
-    transform: scale(var(--dsw-press-scale-sm));
-    transition-duration: 0ms;
   }
 
   .searchInput {
@@ -1457,27 +1411,10 @@
     font-size: var(--dsw-font-base-16-font-size);
   }
 
-  .card {
-    transition:
-      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
-  }
-
-  .card:active {
-    background: var(--dsw-alias-interactive-bg-active);
-    transform: scale(var(--dsw-press-scale));
-    transition-duration: 0ms;
-  }
-
   .likeInlineBtn::after {
     content: "";
     position: absolute;
     inset: -12px -8px;
-  }
-
-  .likeInlineBtn:active:not([aria-disabled="true"]) {
-    background: var(--dsw-alias-interactive-bg-active);
-    transition-duration: 0ms;
   }
 }
 
@@ -1517,6 +1454,83 @@
 
 :global([data-phone]) .moreMenuAnchor .menu {
   max-width: calc(100vw - 32px);
+}
+
+@media (pointer: coarse) {
+  .navTabs {
+    --dsh-st-h: 44px;
+  }
+
+  .headerActionButton,
+  .filterButton,
+  .cardActionBtn,
+  .archivedTrigger {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .headerActionButton:active:not(:disabled),
+  .filterButton:active:not(:disabled),
+  .cardActionBtn:active:not(:disabled),
+  .archivedTrigger:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
+  .iconButton {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .iconButton:active:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .searchClear {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .searchClear::after {
+    content: "";
+    position: absolute;
+    inset: -13px -10px;
+  }
+
+  .searchClear:active {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+    transition-duration: 0ms;
+  }
+
+  .card {
+    transition:
+      background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+      transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  /* Ignore presses targeting nested interactive controls (like, install, switch, links). */
+  .card:active:not(
+      :has(button:active, a:active, input:active, [role="button"]:active, [role="switch"]:active)
+    ) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale));
+    transition-duration: 0ms;
+  }
+
+  .likeInlineBtn:active:not([aria-disabled="true"]) {
+    background: var(--dsw-alias-interactive-bg-active);
+    transition-duration: 0ms;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

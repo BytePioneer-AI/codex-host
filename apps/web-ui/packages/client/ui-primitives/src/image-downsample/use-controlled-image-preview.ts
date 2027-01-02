@@ -167,6 +167,7 @@ export function useControlledImagePreview({
   const inFlightControllerRef = useRef<AbortController | null>(null);
   const loadedForKeyRef = useRef<string>("");
   const retriedForKeyRef = useRef<string>("");
+  const reloadForKeyRef = useRef<string>("");
   const lastTargetMaxEdgeRef = useRef<number | undefined>(undefined);
 
   const requestKey = enabled
@@ -202,7 +203,10 @@ export function useControlledImagePreview({
     activeLeaseRef.current?.release();
     activeLeaseRef.current = null;
     setLeaseState({ forKey: requestKey, url: undefined, fallbackToDirect: false });
-    void cache.flushPersistence().then(() => setRetryTick((tick) => tick + 1));
+    void cache.flushPersistence().then(() => {
+      reloadForKeyRef.current = requestKey;
+      setRetryTick((tick) => tick + 1);
+    });
     return true;
   }, [cache, enabled, invalidate, requestKey]);
 
@@ -321,12 +325,15 @@ export function useControlledImagePreview({
       setLeaseState({ forKey: requestKey, url: lease.url, fallbackToDirect: false });
     };
 
-    const peeked = cache.peekLease(originalUrl, {
-      scopeKey,
-      version,
-      targetMaxEdgePx,
-      maxLongEdgePx,
-    });
+    const reload = reloadForKeyRef.current === requestKey;
+    const peeked = reload
+      ? undefined
+      : cache.peekLease(originalUrl, {
+          scopeKey,
+          version,
+          targetMaxEdgePx,
+          maxLongEdgePx,
+        });
     if (peeked !== undefined) {
       installLease(peeked);
       if (!mutable) {
@@ -347,6 +354,7 @@ export function useControlledImagePreview({
         maxLongEdgePx,
         knownWidth,
         knownHeight,
+        reload,
         signal: controller.signal,
       })
       .then(
@@ -358,6 +366,7 @@ export function useControlledImagePreview({
           if (inFlightControllerRef.current === controller) {
             inFlightControllerRef.current = null;
           }
+          if (reload) reloadForKeyRef.current = "";
           loadedForKeyRef.current = requestKey;
           installLease(lease);
         },
@@ -368,6 +377,7 @@ export function useControlledImagePreview({
           if (!live || controller.signal.aborted || isAbortError(error)) {
             return;
           }
+          if (reload) reloadForKeyRef.current = "";
           loadedForKeyRef.current = requestKey;
           if (activeLeaseRef.current !== null) {
             activeLeaseRef.current.release();

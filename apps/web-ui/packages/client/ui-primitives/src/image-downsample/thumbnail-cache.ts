@@ -73,6 +73,8 @@ export interface AcquireControlledImageOptions {
   readonly signal?: AbortSignal | undefined;
   /** `"grace"` retains the fetch for `detachGraceMs` on last-subscriber abort; `"immediate"` aborts synchronously. */
   readonly abortPolicy?: "grace" | "immediate" | undefined;
+  /** Recover a failed thumbnail using fresh bytes instead of a cached response. */
+  readonly reload?: boolean | undefined;
 }
 
 export interface ControlledImageCacheStats {
@@ -101,6 +103,7 @@ interface CachedThumbnailRecord {
 }
 
 interface InFlightLoad {
+  readonly reload: boolean;
   readonly controller: AbortController;
   subscribers: number;
   graceTimer: ReturnType<typeof setTimeout> | null;
@@ -470,7 +473,7 @@ export class ControlledImageThumbnailCache {
     rawUrl: string,
     options: AcquireControlledImageOptions = {},
   ): Promise<ControlledImageLease> {
-    const signal = options.signal;
+    const { signal, reload = false } = options;
     if (signal?.aborted) return Promise.reject(createAbortError(signal));
     if (typeof fetch !== "function" || typeof URL.createObjectURL !== "function") {
       return Promise.reject(
@@ -500,7 +503,7 @@ export class ControlledImageThumbnailCache {
 
     const existing = this.entries.get(key);
     const mutable = isMutableControlledImageUrl(resourceUrl, options.version, options.baseUri);
-    if (existing !== undefined && !existing.revoked && !existing.noStore && !mutable) {
+    if (!reload && existing !== undefined && !existing.revoked && !existing.noStore && !mutable) {
       this.touch(existing);
       return Promise.resolve(this.createLease(existing));
     }
@@ -516,11 +519,15 @@ export class ControlledImageThumbnailCache {
       }
       load = undefined;
     }
+    if (reload && load !== undefined && !load.reload) {
+      const reacquire = () => this.acquire(rawUrl, options);
+      return load.promise.then(reacquire, reacquire);
+    }
     if (load === undefined) {
       const controller = new AbortController();
       const generation = this.generation;
       const revalidateExisting =
-        mutable && existing !== undefined && !existing.revoked && !existing.noStore
+        !reload && mutable && existing !== undefined && !existing.revoked && !existing.noStore
           ? existing
           : undefined;
       let createdLoad: InFlightLoad | undefined;
@@ -534,17 +541,27 @@ export class ControlledImageThumbnailCache {
         generation,
         mutable,
         revalidateExisting,
+        reload,
         signal: controller.signal,
-      }).finally(() => {
-        if (createdLoad !== undefined && createdLoad.graceTimer !== null) {
-          clearTimeout(createdLoad.graceTimer);
-          createdLoad.graceTimer = null;
-        }
-        if (this.inFlight.get(key)?.promise === promise) {
-          this.inFlight.delete(key);
-        }
-      });
+      })
+        .then((record) => {
+          if (record.noStore && createdLoad?.subscribers === 0) {
+            if (this.inFlight.get(key) === createdLoad) this.inFlight.delete(key);
+            this.retireRecord(record);
+          }
+          return record;
+        })
+        .finally(() => {
+          if (createdLoad !== undefined && createdLoad.graceTimer !== null) {
+            clearTimeout(createdLoad.graceTimer);
+            createdLoad.graceTimer = null;
+          }
+          if (this.inFlight.get(key)?.promise === promise) {
+            this.inFlight.delete(key);
+          }
+        });
       createdLoad = {
+        reload,
         controller,
         subscribers: 0,
         graceTimer: null,
@@ -607,6 +624,7 @@ export class ControlledImageThumbnailCache {
           if (signal !== undefined) signal.removeEventListener("abort", onCallerAbort);
           if (detached || signal?.aborted) {
             detachSubscriber(true);
+            if (record.noStore && activeLoad.subscribers === 0) this.retireRecord(record);
             reject(createAbortError(signal));
             return;
           }
@@ -636,6 +654,7 @@ export class ControlledImageThumbnailCache {
     readonly knownHeight: number | undefined;
     readonly generation: number;
     readonly mutable: boolean;
+    readonly reload: boolean;
     readonly revalidateExisting: CachedThumbnailRecord | undefined;
     readonly signal: AbortSignal;
   }): Promise<CachedThumbnailRecord> {
@@ -648,6 +667,7 @@ export class ControlledImageThumbnailCache {
       knownHeight,
       generation,
       mutable,
+      reload,
       revalidateExisting,
       signal,
     } = params;
@@ -656,7 +676,7 @@ export class ControlledImageThumbnailCache {
     // It is never painted until the server confirms current access with 304 (or replaces it
     // with a fresh 200), so a sign-in switch or revoked grant cannot reuse the old bytes.
     let persistedCandidate: PersistentThumbnailRecord | undefined;
-    if (revalidateExisting === undefined && this.persistentStore?.isAvailable === true) {
+    if (!reload && revalidateExisting === undefined && this.persistentStore?.isAvailable === true) {
       const persisted = await this.persistentStore.get(key, targetWidthSpec);
       if (signal.aborted || generation !== this.generation) {
         throw createAbortError(signal);
@@ -697,7 +717,11 @@ export class ControlledImageThumbnailCache {
         const init: RequestInit = {
           credentials: "same-origin",
           signal,
-          ...(mutable || conditionalEtag !== undefined ? { cache: "no-cache" as const } : {}),
+          ...(reload
+            ? { cache: "reload" as const }
+            : mutable || conditionalEtag !== undefined
+              ? { cache: "no-cache" as const }
+              : {}),
           ...(conditionalEtag !== undefined
             ? { headers: { "If-None-Match": conditionalEtag } }
             : {}),
@@ -799,14 +823,7 @@ export class ControlledImageThumbnailCache {
 
     if (outcome.kind === "not-modified") {
       const existing = outcome.record;
-      if (outcome.noStore) {
-        // The server confirmed access but forbids reuse: keep this ObjectURL alive only
-        // for leases handed out by this load; the last release revokes it.
-        if (this.persistentStore !== null) {
-          this.trackPersistence(this.persistentStore.delete(key));
-        }
-        return existing;
-      }
+      if (outcome.noStore) return existing;
       if (this.persistentStore !== null) {
         this.trackPersistence(this.persistentStore.touch(key));
       }
@@ -838,6 +855,7 @@ export class ControlledImageThumbnailCache {
         knownHeight,
         generation,
         mutable,
+        reload,
         revalidateExisting: undefined,
         signal,
       });
@@ -845,7 +863,7 @@ export class ControlledImageThumbnailCache {
 
     const { prepared, rawBlobSize, etag, serverThumbnail, noStore, mediaType } = outcome;
     const alreadyCached = this.entries.get(key);
-    if (!noStore && !mutable && alreadyCached !== undefined && !alreadyCached.revoked) {
+    if (!reload && !noStore && !mutable && alreadyCached !== undefined && !alreadyCached.revoked) {
       this.touch(alreadyCached);
       return alreadyCached;
     }
@@ -872,6 +890,10 @@ export class ControlledImageThumbnailCache {
       pendingRevoke: false,
       revoked: false,
     };
+    if (alreadyCached !== undefined && alreadyCached !== record) {
+      this.removeFromLru(alreadyCached);
+      this.retireRecord(alreadyCached);
+    }
     if (noStore) {
       // `no-store` bytes belong only to the active consumers of this fetch: never enter
       // the reusable LRU or IndexedDB; the ObjectURL dies when the last lease releases.
@@ -879,10 +901,6 @@ export class ControlledImageThumbnailCache {
         this.trackPersistence(this.persistentStore.delete(key));
       }
       return record;
-    }
-    if (alreadyCached !== undefined && alreadyCached !== record) {
-      this.removeFromLru(alreadyCached);
-      this.retireRecord(alreadyCached);
     }
     this.entries.set(key, record);
     this.totalBytes += bytes;

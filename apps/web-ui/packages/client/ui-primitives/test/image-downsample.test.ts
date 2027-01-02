@@ -224,6 +224,131 @@ const previewLabels = {
   close: "Close",
 };
 
+function createFakeIdb() {
+  const databases = new Map<string, Map<string, Map<string, unknown>>>();
+  let quotaFailures = 0;
+  const makeRequest = <T>(exec: () => T): IDBRequest<T> => {
+    const req = {
+      result: undefined as unknown as T,
+      error: null as DOMException | null,
+      onsuccess: null as ((this: IDBRequest<T>, ev: Event) => unknown) | null,
+      onerror: null as ((this: IDBRequest<T>, ev: Event) => unknown) | null,
+    } as unknown as IDBRequest<T>;
+    queueMicrotask(() => {
+      try {
+        (req as { result: T }).result = exec();
+        req.onsuccess?.call(req, new Event("success"));
+      } catch (err) {
+        (req as { error: DOMException | null }).error =
+          err instanceof Error ? (err as unknown as DOMException) : new DOMException(String(err));
+        req.onerror?.call(req, new Event("error"));
+      }
+    });
+    return req;
+  };
+  const factory: IDBFactory = {
+    open(name: string): IDBOpenDBRequest {
+      let stores = databases.get(name);
+      const isNew = stores === undefined;
+      if (stores === undefined) {
+        stores = new Map();
+        databases.set(name, stores);
+      }
+      const dbStores = stores;
+      const db = {
+        name,
+        version: 1,
+        objectStoreNames: {
+          contains: (s: string) => dbStores.has(s),
+        } as DOMStringList,
+        createObjectStore: (s: string) => {
+          if (!dbStores.has(s)) dbStores.set(s, new Map());
+          return {} as IDBObjectStore;
+        },
+        close: () => {},
+        onversionchange: null,
+        transaction(storeName: string): IDBTransaction {
+          const map = dbStores.get(storeName)!;
+          const before = new Map(map);
+          const tx = {
+            error: null as DOMException | null,
+            oncomplete: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
+            onerror: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
+            onabort: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
+            objectStore: () =>
+              ({
+                get: (key: string) => makeRequest(() => map.get(key)),
+                getAll: () => makeRequest(() => [...map.values()]),
+                put: (value: { key: string }) => {
+                  if (quotaFailures > 0) {
+                    quotaFailures -= 1;
+                    map.clear();
+                    for (const [key, item] of before) map.set(key, item);
+                    const error = new DOMException("Quota exceeded", "QuotaExceededError");
+                    (tx as { error: DOMException | null }).error = error;
+                    return makeRequest(() => {
+                      throw error;
+                    });
+                  }
+
+                  map.set(value.key, value);
+                  return makeRequest(() => value.key);
+                },
+                delete: (key: string) => {
+                  map.delete(key);
+                  return makeRequest(() => undefined);
+                },
+                clear: () => {
+                  map.clear();
+                  return makeRequest(() => undefined);
+                },
+              }) as unknown as IDBObjectStore,
+          } as unknown as IDBTransaction;
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              if (tx.error) tx.onabort?.call(tx, new Event("abort"));
+              else tx.oncomplete?.call(tx, new Event("complete"));
+            });
+          });
+          return tx;
+        },
+      } as unknown as IDBDatabase;
+      const openReq = {
+        result: db,
+        error: null,
+        onupgradeneeded: null as
+          ((this: IDBOpenDBRequest, ev: IDBVersionChangeEvent) => unknown) | null,
+        onsuccess: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
+        onerror: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
+        onblocked: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
+      } as unknown as IDBOpenDBRequest;
+      queueMicrotask(() => {
+        if (isNew) {
+          openReq.onupgradeneeded?.call(
+            openReq,
+            new Event("upgradeneeded") as IDBVersionChangeEvent,
+          );
+        }
+        openReq.onsuccess?.call(openReq, new Event("success"));
+      });
+      return openReq;
+    },
+  } as unknown as IDBFactory;
+  return {
+    factory,
+    failWrites(count: number) {
+      quotaFailures = count;
+    },
+    keys(dbName: string): string[] {
+      const map = databases.get(dbName)?.get(PERSISTENT_THUMBNAIL_STORE_NAME);
+      return map ? [...map.keys()] : [];
+    },
+    dbNames(): string[] {
+      return [...databases.keys()];
+    },
+  };
+}
+
 describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
   afterEach(() => {
     clearControlledImageThumbnailCache();
@@ -1332,114 +1457,6 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
   });
 
   it("persists thumbnails in bounded IndexedDB across refresh, revalidates mutable ETags, enforces LRU/TTL/width buckets, and isolates Relay v2 hosts", async () => {
-    const createFakeIdb = () => {
-      const databases = new Map<string, Map<string, Map<string, unknown>>>();
-      const makeRequest = <T>(exec: () => T): IDBRequest<T> => {
-        const req = {
-          result: undefined as unknown as T,
-          error: null as DOMException | null,
-          onsuccess: null as ((this: IDBRequest<T>, ev: Event) => unknown) | null,
-          onerror: null as ((this: IDBRequest<T>, ev: Event) => unknown) | null,
-        } as unknown as IDBRequest<T>;
-        queueMicrotask(() => {
-          try {
-            (req as { result: T }).result = exec();
-            req.onsuccess?.call(req, new Event("success"));
-          } catch (err) {
-            (req as { error: DOMException | null }).error =
-              err instanceof Error
-                ? (err as unknown as DOMException)
-                : new DOMException(String(err));
-            req.onerror?.call(req, new Event("error"));
-          }
-        });
-        return req;
-      };
-      const factory: IDBFactory = {
-        open(name: string): IDBOpenDBRequest {
-          let stores = databases.get(name);
-          const isNew = stores === undefined;
-          if (stores === undefined) {
-            stores = new Map();
-            databases.set(name, stores);
-          }
-          const dbStores = stores;
-          const db = {
-            name,
-            version: 1,
-            objectStoreNames: {
-              contains: (s: string) => dbStores.has(s),
-            } as DOMStringList,
-            createObjectStore: (s: string) => {
-              if (!dbStores.has(s)) dbStores.set(s, new Map());
-              return {} as IDBObjectStore;
-            },
-            close: () => {},
-            onversionchange: null,
-            transaction(storeName: string): IDBTransaction {
-              const map = dbStores.get(storeName)!;
-              const tx = {
-                error: null as DOMException | null,
-                oncomplete: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
-                onerror: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
-                onabort: null as ((this: IDBTransaction, ev: Event) => unknown) | null,
-                objectStore: () =>
-                  ({
-                    get: (key: string) => makeRequest(() => map.get(key)),
-                    getAll: () => makeRequest(() => [...map.values()]),
-                    put: (value: { key: string }) => {
-                      map.set(value.key, value);
-                      return makeRequest(() => value.key);
-                    },
-                    delete: (key: string) => {
-                      map.delete(key);
-                      return makeRequest(() => undefined);
-                    },
-                    clear: () => {
-                      map.clear();
-                      return makeRequest(() => undefined);
-                    },
-                  }) as unknown as IDBObjectStore,
-              } as unknown as IDBTransaction;
-              queueMicrotask(() => {
-                tx.oncomplete?.call(tx, new Event("complete"));
-              });
-              return tx;
-            },
-          } as unknown as IDBDatabase;
-          const openReq = {
-            result: db,
-            error: null,
-            onupgradeneeded: null as
-              ((this: IDBOpenDBRequest, ev: IDBVersionChangeEvent) => unknown) | null,
-            onsuccess: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
-            onerror: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
-            onblocked: null as ((this: IDBOpenDBRequest, ev: Event) => unknown) | null,
-          } as unknown as IDBOpenDBRequest;
-          queueMicrotask(() => {
-            if (isNew) {
-              openReq.onupgradeneeded?.call(
-                openReq,
-                new Event("upgradeneeded") as IDBVersionChangeEvent,
-              );
-            }
-            openReq.onsuccess?.call(openReq, new Event("success"));
-          });
-          return openReq;
-        },
-      } as unknown as IDBFactory;
-      return {
-        factory,
-        keys(dbName: string): string[] {
-          const map = databases.get(dbName)?.get(PERSISTENT_THUMBNAIL_STORE_NAME);
-          return map ? [...map.keys()] : [];
-        },
-        dbNames(): string[] {
-          return [...databases.keys()];
-        },
-      };
-    };
-
     let seq = 0;
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
@@ -1618,6 +1635,108 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     };
     return { store: store as unknown as PersistentThumbnailStore, records };
   }
+
+  it("retains the persisted LRU after quota rollback and never rewrites a cleared record", async () => {
+    const idb = createFakeIdb();
+    let now = 100;
+    const dbName = "thumbnail-rollback";
+    const store = new PersistentThumbnailStore({
+      indexedDB: idb.factory,
+      dbName,
+      maxEntries: 2,
+      now: () => now,
+    });
+    const record = (key: string) => ({
+      key,
+      blob: new Blob(["preview"], { type: "image/png" }),
+      bytes: 7,
+      mediaType: "image/png",
+      isOriginal: false,
+      serverThumbnail: true,
+      naturalWidth: undefined,
+      naturalHeight: undefined,
+      decodedWidth: undefined,
+      decodedHeight: undefined,
+      etag: '"v1"',
+      targetWidthSpec: 384,
+    });
+    expect(await store.put(record("a"))).toBe(true);
+    expect(await store.put(record("b"))).toBe(true);
+    idb.failWrites(2);
+    expect(await store.put(record("c"))).toBe(false);
+    expect(idb.keys(dbName)).toEqual(["a", "b"]);
+    expect(store.stats()).toMatchObject({ entries: 2, totalBytes: 14 });
+    expect(await store.put(record("d"))).toBe(true);
+    expect(idb.keys(dbName)).toEqual(["b", "d"]);
+    expect(store.stats()).toMatchObject({ entries: 2, totalBytes: 14 });
+
+    now += 120_000;
+    await Promise.all([store.get("b"), store.touch("d"), store.clear()]);
+    expect(idb.keys(dbName)).toEqual([]);
+    expect(store.stats()).toMatchObject({ entries: 0, totalBytes: 0 });
+    await store.touch("d");
+    expect(idb.keys(dbName)).toEqual([]);
+    store.close();
+  });
+
+  it("revokes no-store URLs whose final subscriber leaves during the grace interval", async () => {
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:grace-no-store");
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => pending.promise),
+    );
+    const cache = new ControlledImageThumbnailCache({ persistentStore: null, detachGraceMs: 2000 });
+    const signal = new AbortController();
+    const acquire = cache.acquire("http://localhost:4400/api/file?path=%2Ftmp%2Fgrace.png", {
+      signal: signal.signal,
+    });
+    const rejected = expect(acquire).rejects.toMatchObject({ name: "AbortError" });
+    signal.abort();
+    await rejected;
+    pending.resolve(
+      new Response(new Blob(["preview"]), {
+        headers: { "Cache-Control": "no-store", [IMAGE_PREVIEW_RESPONSE_HEADER]: "thumbnail" },
+      }),
+    );
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:grace-no-store"));
+    expect(cache.stats()).toMatchObject({ entries: 0, inFlightCount: 0 });
+  });
+
+  it("reloads a failed thumbnail with fresh bytes, and evicts stale entries on a 200 no-store", async () => {
+    let seq = 0;
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:reload-" + String(++seq));
+    const { store, records } = createMemoryPersistentStore();
+    const cache = new ControlledImageThumbnailCache({ persistentStore: store });
+    const url = "http://localhost:4400/api/codexhost/groups/image?id=web-image:corrupt";
+    const request = (noStore: boolean) =>
+      new Response(new Blob(["preview"]), {
+        headers: {
+          "Cache-Control": noStore ? "no-store" : "private, max-age=60",
+          ETag: '"v1"',
+          [IMAGE_PREVIEW_RESPONSE_HEADER]: "thumbnail",
+        },
+      });
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+    fetchMock.mockResolvedValueOnce(request(false)).mockResolvedValueOnce(request(true));
+    vi.stubGlobal("fetch", fetchMock);
+    const previous = await cache.acquire(url);
+    await cache.flushPersistence();
+    expect(records.size).toBe(1);
+
+    const recovered = await cache.acquire(url, { reload: true });
+    expect(fetchMock.mock.calls[1]?.[1].cache).toBe("reload");
+    expect(new Headers(fetchMock.mock.calls[1]?.[1].headers).get("If-None-Match")).toBeNull();
+    expect(cache.peekLease(url)).toBeUndefined();
+    await cache.flushPersistence();
+    expect(records.size).toBe(0);
+    expect(revoke).not.toHaveBeenCalled();
+    previous.release();
+    recovered.release();
+    expect(revoke.mock.calls).toEqual([["blob:reload-1"], ["blob:reload-2"]]);
+  });
 
   it("respects Cache-Control: no-store and never paints persisted bytes before server confirmation", async () => {
     expect(isNoStoreCacheControl("private, no-store")).toBe(true);

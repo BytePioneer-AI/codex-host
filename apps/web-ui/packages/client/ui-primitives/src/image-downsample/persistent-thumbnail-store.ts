@@ -66,7 +66,6 @@ export interface PersistentThumbnailStoreStats {
 
 interface LruMeta {
   bytes: number;
-  lastAccessedAt: number;
   expiresAt: number;
 }
 
@@ -145,6 +144,7 @@ export class PersistentThumbnailStore {
 
   private readonly lruIndex = new Map<string, LruMeta>();
   private totalTrackedBytes = 0;
+  private operations: Promise<void> = Promise.resolve();
 
   private activeDbName: string | null = null;
   private db: IDBDatabase | null = null;
@@ -204,146 +204,168 @@ export class PersistentThumbnailStore {
   }
 
   /**
-   * Read a persisted thumbnail record, verifying format version, optional target width
-   * bucket, Blob integrity, and TTL expiry. Expired or incompatible entries are purged.
+   * Serialize operations sharing the in-memory LRU. Keep read-modify-write in
+   * one IndexedDB transaction as well, since another tab can clear this store.
    */
-  async get(
+  private withDb<T>(fallback: T, operation: (db: IDBDatabase) => Promise<T>): Promise<T> {
+    const scope = this.resolveDbName();
+    const result = this.operations.then(async () => {
+      if (this.resolveDbName() !== scope) return fallback;
+      try {
+        const db = await this.ensureDb();
+        return db === null || this.closed ? fallback : await operation(db);
+      } catch {
+        this.disableIdb();
+        return fallback;
+      }
+    });
+    this.operations = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private async readAndUpdate<T>(
+    db: IDBDatabase,
+    key: string,
+    read: (record: unknown, store: IDBObjectStore) => T,
+  ): Promise<T> {
+    const transaction = db.transaction(PERSISTENT_THUMBNAIL_STORE_NAME, "readwrite");
+    const done = transactionDone(transaction);
+    const store = transaction.objectStore(PERSISTENT_THUMBNAIL_STORE_NAME);
+    const result = new Promise<T>((resolve, reject) => {
+      const request = store.get(key);
+      request.onsuccess = () => {
+        try {
+          // Queue any write while this request's transaction is active, including on Safari.
+          resolve(read(request.result, store));
+        } catch (error) {
+          reject(error);
+        }
+      };
+      request.onerror = () => reject(request.error);
+    });
+    const [value] = await Promise.all([result, done]);
+    return value;
+  }
+
+  /** Read only a valid, unexpired thumbnail in the requested width bucket. */
+  get(
     key: string,
     expectedTargetWidthSpec?: number,
   ): Promise<PersistentThumbnailRecord | undefined> {
-    if (this.closed || this.idbDisabled || !key) return undefined;
-    const db = await this.ensureDb();
-    if (db === null || this.closed) return undefined;
-    try {
-      const tx = db.transaction(PERSISTENT_THUMBNAIL_STORE_NAME, "readonly");
-      const raw = await requestToPromise<unknown>(
-        tx.objectStore(PERSISTENT_THUMBNAIL_STORE_NAME).get(key),
-      );
-      if (raw === undefined) return undefined;
-      if (!isValidPersistentRecord(raw)) {
-        void this.delete(key);
-        return undefined;
-      }
+    if (!key) return Promise.resolve(undefined);
+    return this.withDb<PersistentThumbnailRecord | undefined>(undefined, async (db) => {
       const now = this.now();
-      if (
-        raw.formatVersion !== PERSISTENT_THUMBNAIL_FORMAT_VERSION ||
-        raw.expiresAt <= now ||
-        (expectedTargetWidthSpec !== undefined && raw.targetWidthSpec !== expectedTargetWidthSpec)
-      ) {
-        if (raw.formatVersion !== PERSISTENT_THUMBNAIL_FORMAT_VERSION || raw.expiresAt <= now) {
-          void this.delete(key);
+      const record = await this.readAndUpdate(db, key, (raw, store) => {
+        if (
+          !isValidPersistentRecord(raw) ||
+          raw.formatVersion !== PERSISTENT_THUMBNAIL_FORMAT_VERSION ||
+          raw.expiresAt <= now
+        ) {
+          if (raw !== undefined) store.delete(key);
+          return undefined;
         }
+        if (
+          expectedTargetWidthSpec !== undefined &&
+          raw.targetWidthSpec !== expectedTargetWidthSpec
+        ) {
+          return raw;
+        }
+        if (now - raw.lastAccessedAt >= ACCESS_TOUCH_DEBOUNCE_MS) {
+          store.put({ ...raw, lastAccessedAt: now });
+        }
+        return {
+          ...raw,
+          naturalWidth: normalizePositiveInt(raw.naturalWidth),
+          naturalHeight: normalizePositiveInt(raw.naturalHeight),
+          decodedWidth: normalizePositiveInt(raw.decodedWidth),
+          decodedHeight: normalizePositiveInt(raw.decodedHeight),
+          etag: typeof raw.etag === "string" && raw.etag.trim() !== "" ? raw.etag : undefined,
+        };
+      });
+      if (record === undefined) {
+        this.deleteLruMeta(key);
         return undefined;
       }
-      const normalized: PersistentThumbnailRecord = {
-        ...raw,
-        naturalWidth: normalizePositiveInt(raw.naturalWidth),
-        naturalHeight: normalizePositiveInt(raw.naturalHeight),
-        decodedWidth: normalizePositiveInt(raw.decodedWidth),
-        decodedHeight: normalizePositiveInt(raw.decodedHeight),
-        etag: typeof raw.etag === "string" && raw.etag.trim() !== "" ? raw.etag : undefined,
-      };
-      this.touchLruMeta(key, normalized.bytes, now, normalized.expiresAt);
-      if (now - normalized.lastAccessedAt >= ACCESS_TOUCH_DEBOUNCE_MS) {
-        const touched: PersistentThumbnailRecord = { ...normalized, lastAccessedAt: now };
-        void this.writeBatch(db, touched, []);
+      if (
+        expectedTargetWidthSpec !== undefined &&
+        record.targetWidthSpec !== expectedTargetWidthSpec
+      ) {
+        return undefined;
       }
-      return normalized;
-    } catch {
-      this.disableIdb();
-      return undefined;
-    }
+      this.touchLruMeta(key, record.bytes, record.expiresAt);
+      return record;
+    });
   }
 
-  /**
-   * Persist a thumbnail Blob under the bounded entry-count and total-byte LRU limits,
-   * evicting expired and least-recently-used records atomically.
-   */
-  async put(input: PersistentThumbnailWriteInput): Promise<boolean> {
-    if (this.closed || this.idbDisabled || this.maxEntries === 0 || this.maxBytes === 0) {
-      return false;
-    }
-    if (!(input.blob instanceof Blob)) return false;
+  /** Save a thumbnail and evict older entries in the same transaction. */
+  put(input: PersistentThumbnailWriteInput): Promise<boolean> {
+    if (!(input.blob instanceof Blob)) return Promise.resolve(false);
     const bytes = Math.max(normalizePositiveInt(input.bytes) ?? 0, input.blob.size);
-    if (bytes <= 0 || bytes > this.maxEntryBytes || bytes > this.maxBytes) {
-      return false;
-    }
-    const db = await this.ensureDb();
-    if (db === null || this.closed) return false;
-
-    const now = this.now();
-    const record: PersistentThumbnailRecord = {
-      ...input,
-      bytes,
-      formatVersion: PERSISTENT_THUMBNAIL_FORMAT_VERSION,
-      storedAt: now,
-      lastAccessedAt: now,
-      expiresAt: now + this.ttlMs,
-    };
-
-    const evicted = this.upsertLruMeta(record.key, bytes, now, record.expiresAt);
-    const written = await this.writeBatch(db, record, evicted);
-    if (written) return true;
-    // If write failed (e.g. quota), drop the optimistic LRU tracking for this write.
-    this.deleteLruMeta(record.key);
-    return false;
-  }
-
-  /** Refresh `lastAccessedAt` and TTL expiry for an existing record (e.g. after HTTP 304). */
-  async touch(key: string): Promise<void> {
-    if (this.closed || this.idbDisabled || !key) return;
-    const db = await this.ensureDb();
-    if (db === null || this.closed) return;
-    try {
-      const tx = db.transaction(PERSISTENT_THUMBNAIL_STORE_NAME, "readonly");
-      const raw = await requestToPromise<unknown>(
-        tx.objectStore(PERSISTENT_THUMBNAIL_STORE_NAME).get(key),
-      );
-      if (!isValidPersistentRecord(raw)) return;
+    if (bytes <= 0 || bytes > this.maxEntryBytes) return Promise.resolve(false);
+    return this.withDb(false, async (db) => {
       const now = this.now();
-      const updated: PersistentThumbnailRecord = {
-        ...raw,
+      const record: PersistentThumbnailRecord = {
+        ...input,
+        bytes,
+        formatVersion: PERSISTENT_THUMBNAIL_FORMAT_VERSION,
+        storedAt: now,
         lastAccessedAt: now,
         expiresAt: now + this.ttlMs,
       };
-      this.touchLruMeta(key, updated.bytes, now, updated.expiresAt);
-      await this.writeBatch(db, updated, []);
-    } catch {
-      this.disableIdb();
-    }
+
+      const previousIndex = new Map(this.lruIndex);
+      const previousBytes = this.totalTrackedBytes;
+      const evicted = this.upsertLruMeta(record.key, bytes, record.expiresAt);
+      if (await this.writeBatch(db, record, evicted)) return true;
+      // Both aborted transactions leave the previous on-disk records in place.
+      if (this.db === db) {
+        this.lruIndex.clear();
+        for (const [key, meta] of previousIndex) this.lruIndex.set(key, meta);
+        this.totalTrackedBytes = previousBytes;
+      }
+      return false;
+    });
   }
 
-  /** Remove a single entry from both the in-memory index and IndexedDB. */
-  async delete(key: string): Promise<void> {
-    if (this.closed || !key) return;
-    this.deleteLruMeta(key);
-    if (this.idbDisabled) return;
-    const db = await this.ensureDb();
-    if (db === null || this.closed) return;
-    try {
+  /** Refresh the expiry of a thumbnail confirmed by HTTP 304. */
+  touch(key: string): Promise<void> {
+    if (!key) return Promise.resolve();
+    return this.withDb(undefined, async (db) => {
+      const now = this.now();
+      const updated = await this.readAndUpdate(db, key, (raw, store) => {
+        if (!isValidPersistentRecord(raw)) return undefined;
+        const record = { ...raw, lastAccessedAt: now, expiresAt: now + this.ttlMs };
+        store.put(record);
+        return record;
+      });
+      if (updated) this.touchLruMeta(key, updated.bytes, updated.expiresAt);
+      else this.deleteLruMeta(key);
+    });
+  }
+
+  /** Remove one entry from both the index and IndexedDB. */
+  delete(key: string): Promise<void> {
+    if (!key) return Promise.resolve();
+    return this.withDb(undefined, async (db) => {
       const tx = db.transaction(PERSISTENT_THUMBNAIL_STORE_NAME, "readwrite");
       tx.objectStore(PERSISTENT_THUMBNAIL_STORE_NAME).delete(key);
       await transactionDone(tx);
-    } catch {
-      this.disableIdb();
-    }
+      this.deleteLruMeta(key);
+    });
   }
 
-  /** Clear all entries in the active host-scoped IndexedDB store. */
-  async clear(): Promise<void> {
-    if (this.closed) return;
-    this.lruIndex.clear();
-    this.totalTrackedBytes = 0;
-    if (this.idbDisabled) return;
-    const db = await this.ensureDb();
-    if (db === null || this.closed) return;
-    try {
+  /** Clear the active host's entries after any previously initiated operations. */
+  clear(): Promise<void> {
+    return this.withDb(undefined, async (db) => {
       const tx = db.transaction(PERSISTENT_THUMBNAIL_STORE_NAME, "readwrite");
       tx.objectStore(PERSISTENT_THUMBNAIL_STORE_NAME).clear();
       await transactionDone(tx);
-    } catch {
-      this.disableIdb();
-    }
+      this.lruIndex.clear();
+      this.totalTrackedBytes = 0;
+    });
   }
 
   /** Close the active IndexedDB handle and release in-memory index tracking. */
@@ -462,12 +484,7 @@ export class PersistentThumbnailStore {
       valid.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
       for (const record of valid) {
         if (this.lruIndex.has(record.key)) continue;
-        const evicted = this.upsertLruMeta(
-          record.key,
-          record.bytes,
-          record.lastAccessedAt,
-          record.expiresAt,
-        );
+        const evicted = this.upsertLruMeta(record.key, record.bytes, record.expiresAt);
         for (const key of evicted) staleKeys.push(key);
       }
 
@@ -517,18 +534,13 @@ export class PersistentThumbnailStore {
     }
   }
 
-  private upsertLruMeta(
-    key: string,
-    bytes: number,
-    lastAccessedAt: number,
-    expiresAt: number,
-  ): string[] {
+  private upsertLruMeta(key: string, bytes: number, expiresAt: number): string[] {
     const existing = this.lruIndex.get(key);
     if (existing !== undefined) {
       this.lruIndex.delete(key);
       this.totalTrackedBytes = Math.max(0, this.totalTrackedBytes - existing.bytes);
     }
-    this.lruIndex.set(key, { bytes, lastAccessedAt, expiresAt });
+    this.lruIndex.set(key, { bytes, expiresAt });
     this.totalTrackedBytes += bytes;
 
     const now = this.now();
@@ -571,20 +583,10 @@ export class PersistentThumbnailStore {
     return evicted;
   }
 
-  private touchLruMeta(
-    key: string,
-    bytes: number,
-    lastAccessedAt: number,
-    expiresAt: number,
-  ): void {
-    const existing = this.lruIndex.get(key);
-    if (existing !== undefined) {
-      this.lruIndex.delete(key);
-      this.lruIndex.set(key, { bytes: existing.bytes, lastAccessedAt, expiresAt });
-    } else {
-      this.lruIndex.set(key, { bytes, lastAccessedAt, expiresAt });
-      this.totalTrackedBytes += bytes;
-    }
+  private touchLruMeta(key: string, bytes: number, expiresAt: number): void {
+    this.deleteLruMeta(key);
+    this.lruIndex.set(key, { bytes, expiresAt });
+    this.totalTrackedBytes += bytes;
   }
 
   private deleteLruMeta(key: string): void {

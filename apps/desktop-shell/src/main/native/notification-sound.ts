@@ -35,6 +35,7 @@ const SOUND_CACHE_DIR = path.join("cache", "notification-sounds");
 const MAX_CUSTOM_SOUND_PATH_CHARS = 4096;
 const MAX_CUSTOM_SOUND_BYTES = 16 * 1024 * 1024;
 const MAX_PLAYBACK_MS = 10_000;
+const WINDOWS_MAX_PATH = 260;
 export const CODEX_SOUND_DIR_RETRY_MS = 60_000;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
@@ -201,6 +202,25 @@ export interface SoundPlaybackCommand {
   readonly requiresScaledWav?: boolean;
 }
 
+// Windows PowerShell's System.Uri rejects the launcher's \\?\ prefix. Only strip
+// it when the ordinary Win32 spelling still refers to the same file.
+function windowsMediaPlayerPath(filePath: string): string {
+  if (!filePath.startsWith("\\\\?\\") || filePath.includes("/")) return filePath;
+  const body = filePath.slice(4);
+  const unc = /^UNC\\/i.test(body);
+  if (!unc && !/^[A-Za-z]:\\/.test(body)) return filePath;
+  const ordinary = unc ? "\\\\" + body.slice(4) : body;
+  const parts = body.slice(unc ? 4 : 3).split("\\");
+  if (
+    ordinary.length >= WINDOWS_MAX_PATH ||
+    (unc && parts.length < 3) ||
+    parts.some((part) => !part || part.endsWith(".") || part.endsWith(" "))
+  ) {
+    return filePath;
+  }
+  return ordinary;
+}
+
 export function buildSoundPlaybackCommands(
   platform: NodeJS.Platform,
   filePath: string,
@@ -230,7 +250,7 @@ export function buildSoundPlaybackCommands(
         ],
         env: {
           ...process.env,
-          CODEXHOST_SOUND_FILE: filePath,
+          CODEXHOST_SOUND_FILE: windowsMediaPlayerPath(filePath),
           CODEXHOST_SOUND_VOLUME: linearGain.toFixed(3),
         },
       },

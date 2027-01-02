@@ -2663,6 +2663,11 @@ function WorkspaceBrowserContent({
     workspaceReady,
   ]);
   const saveSessionOrder = (accountKey: string, order: readonly string[]): void => {
+    // The first manual order also leaves "updated", which shows another list position.
+    // The list the row was dropped in has to stay where it is.
+    const top = scrollRef.current?.scrollTop;
+    if (orderBy !== "manual" && top !== undefined)
+      (scrollPositions.current ??= new Map()).set(treeScrollKey("manual"), top);
     actions.setSessionOrder(accountKey, order, activeSessionOrders, orderSource);
   };
   // The query outlives the tree and the input (both wide-only) so collapsing
@@ -2965,11 +2970,16 @@ function WorkspaceBrowserContent({
     () => (hostScopeFiltered ? JSON.stringify(effectiveHostScopeFilter) : "all"),
     [hostScopeFiltered, effectiveHostScopeFilter],
   );
-  const animationResetKey = `${orderBy}/${projectOrderBy}/${archivedFilter}/${hostScopeResetKey}`;
+  const viewKey = (order: typeof orderBy): string =>
+    `${order}/${projectOrderBy}/${archivedFilter}/${hostScopeResetKey}`;
+  const treeScrollKey = (order: typeof orderBy): string => `tree/${viewKey(order)}`;
+  const animationResetKey = viewKey(orderBy);
   const scrollKey =
     normalizedQuery !== ""
       ? `search/${animationResetKey}/${normalizedQuery}`
-      : `${activityViewOpen ? "activity" : "tree"}/${animationResetKey}`;
+      : activityViewOpen
+        ? `activity/${animationResetKey}`
+        : treeScrollKey(orderBy);
   const scrollReady =
     list.phase === "ready" &&
     workspaceReady &&

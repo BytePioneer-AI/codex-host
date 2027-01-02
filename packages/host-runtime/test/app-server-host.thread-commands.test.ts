@@ -5,8 +5,10 @@ import type {
   TurnStartAccepted,
   TurnStartCommand,
 } from "@codexhost/harness-adapter";
+import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   harnessCommandDescriptorSchema,
+  harnessIdSchema,
   hostItemIdSchema,
   hostTurnIdSchema,
   type HarnessCommandCatalog,
@@ -15,6 +17,7 @@ import {
 import {
   createFixture,
   requestId,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   stopFixture,
@@ -242,6 +245,68 @@ describe("Ephemeral Turn completion", () => {
 });
 
 describe("Thread command catalog", () => {
+  it.each(["turn/start", "codexhost/thread/command/execute"])(
+    "keeps /goal receipts separate from the following input via %s",
+    async (method) => {
+      const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+      const fixture = createFixture({ externalAdapters: new Map([["antigravity", adapter]]) });
+      try {
+        const threadId = await startExternalThread(fixture, "codexhost/antigravity-native");
+        const session = adapter.sessions[0]!;
+        const goal = harnessCommandDescriptorSchema.parse({
+          id: "antigravity.goal",
+          invocation: "/goal",
+          label: "Goal",
+          argumentMode: "text",
+        });
+        const catalog = { commands: [goal] };
+        session.commands = {
+          staticCatalog: catalog,
+          list: async () => ({ ok: true, value: catalog }),
+          execute: ({ turnId, arguments: args }) =>
+            session.execute({
+              type: "turn.start",
+              turnId,
+              input: [{ type: "text", text: `/goal ${String(args?.text)}` }],
+            }),
+        };
+        const typed = method === "turn/start";
+        const input = [{ type: "text", text: "/goal demo" }];
+        const reply = await fixture.host.handleClientRequest(
+          method,
+          typed
+            ? { threadId, input, clientUserMessageId: "goal-input" }
+            : { threadId, commandId: goal.id, arguments: { text: "demo" } },
+        );
+        expect(reply).toHaveProperty("result");
+        const { command } = await fixture.host.clientSnapshot(threadId);
+        expect(command?.name).toBe("goal");
+        expect(command?.clientUserMessageId).toBe(typed ? "goal-input" : undefined);
+        const turnId = command!.turn.id;
+        session.appendText("Goal accepted");
+        session.succeedTurn();
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+        await fixture.host.handleClientRequest("turn/start", {
+          threadId,
+          input: [{ type: "text", text: "demo" }],
+          clientUserMessageId: "next",
+        });
+        const snapshot = await fixture.host.clientSnapshot(threadId);
+        expect(snapshot.command?.clientUserMessageId).toBe(command?.clientUserMessageId);
+        expect(snapshot.command?.subsequentTurnId).toBe(snapshot.activeTurnId);
+        expect(snapshot.turnsPage.data[0]?.items[0]).toMatchObject({ clientId: "next" });
+        expect(snapshot.turnsPage.data[1]).toMatchObject({
+          id: turnId,
+          items: [{ type: "userMessage", content: input }, { type: "agentMessage" }],
+        });
+        session.succeedTurn();
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
   it.each([
     ["autonomous Turn starts", -32072],
     ["commands become unavailable", -32078],

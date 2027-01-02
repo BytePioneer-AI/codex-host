@@ -10547,7 +10547,7 @@ export class AppServerHost {
       );
     }
     const turnId = requestedTurnId ?? hostTurnIdSchema.parse(randomUUID());
-    const { manualCompaction, argumentText, projection } = createExternalCommandProjection({
+    const { manualCompaction, correlateInput, projection } = createExternalCommandProjection({
       threadId: thread.id,
       turnId,
       cwd: thread.cwd,
@@ -10613,7 +10613,7 @@ export class AppServerHost {
       thread.clientCommand = createExternalClientCommand(
         descriptor.invocation,
         projection.projector.snapshotTurn(),
-        { manualCompaction, argumentText, clientUserMessageId },
+        correlateInput ? clientUserMessageId : undefined,
       );
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {

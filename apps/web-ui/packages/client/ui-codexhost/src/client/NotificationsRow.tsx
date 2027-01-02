@@ -23,16 +23,20 @@ import {
   disableNotifications,
   enableNotifications,
   notificationBadgeMode,
+  notificationLiveActivityConfig,
   notificationSoundConfig,
   notificationState,
   pickNotificationSoundFile,
   previewNotificationSound,
   sendTestNotification,
+  setNotificationLiveActivityEnabled,
   setNotificationMode,
   setNotificationSound,
   type NotificationState,
+  type ShellLiveActivityConfig,
 } from "./notifications.ts";
 import { refreshShellBadge, refreshShellBadgeSettings } from "./shell-badge.ts";
+import { refreshShellLiveActivitySettings } from "./shell-live-activity.ts";
 import {
   getAndroidNotificationPort,
   getMobileNotificationsBridge,
@@ -104,6 +108,11 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const [soundConfig, setSoundConfig] = useState<ShellNotificationSoundConfig | undefined>(
     undefined,
   );
+  const [liveActivityConfig, setLiveActivityConfig] = useState<ShellLiveActivityConfig | undefined>(
+    undefined,
+  );
+  const [liveActivityBusy, setLiveActivityBusy] = useState(false);
+  const [liveActivityError, setLiveActivityError] = useState<string | null>(null);
   const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
   const [soundBusy, setSoundBusy] = useState(false);
   const [previewing, setPreviewing] = useState(false);
@@ -130,6 +139,9 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
       if (!shellMode) return;
       void notificationBadgeMode().then(setMode, () => setMode(undefined));
       void notificationSoundConfig().then(setSoundConfig, () => setSoundConfig(undefined));
+      void notificationLiveActivityConfig().then(setLiveActivityConfig, () =>
+        setLiveActivityConfig(undefined),
+      );
     };
     refresh();
     if (!shellMode) return;
@@ -550,6 +562,58 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
                 }}
               />
               <span className={css.volumeValue}>{effectiveVolume}%</span>
+            </div>
+          }
+        />
+      )}
+      {shellMode && liveActivityConfig?.supported === true && (
+        <SettingsRow
+          title={t("notifications.liveActivity.title")}
+          description={
+            liveActivityError ??
+            t(
+              liveActivityConfig.systemEnabled
+                ? "notifications.liveActivity.description"
+                : "notifications.liveActivity.systemDisabled",
+            )
+          }
+          descriptionTone={liveActivityError !== null ? "error" : "default"}
+          descriptionRole={liveActivityError !== null ? "alert" : undefined}
+          control={
+            <div className={css.actions}>
+              {!liveActivityConfig.systemEnabled && openSystemSettings !== undefined && (
+                <button
+                  type="button"
+                  className={settingsControlStyles.button}
+                  disabled={liveActivityBusy}
+                  onClick={() => {
+                    openSettings();
+                  }}
+                >
+                  {t("notifications.openSettings")}
+                </button>
+              )}
+              <Switch
+                label={t("notifications.liveActivity.title")}
+                checked={liveActivityConfig.enabled}
+                disabled={liveActivityBusy}
+                onChange={(value) => {
+                  setLiveActivityBusy(true);
+                  setLiveActivityError(null);
+                  void setNotificationLiveActivityEnabled(value)
+                    .then((applied) => {
+                      setLiveActivityConfig((current) =>
+                        current ? { ...current, enabled: applied } : current,
+                      );
+                      refreshShellLiveActivitySettings({ forceResend: applied });
+                    })
+                    .catch((reason: unknown) => {
+                      console.warn("[notifications] update live activity failed", reason);
+                      setLiveActivityError(t("notifications.liveActivity.saveFailed"));
+                    })
+                    .finally(() => setLiveActivityBusy(false));
+                }}
+              />
             </div>
           }
         />

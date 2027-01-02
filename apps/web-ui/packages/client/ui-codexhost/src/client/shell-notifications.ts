@@ -46,6 +46,24 @@ export interface ShellNotificationSoundPatch {
   readonly sound?: ShellNotificationSoundPreset;
   readonly soundVolume?: number;
   readonly customSoundPath?: string | null;
+  /** True on macOS 27.3+ packaged builds with native ActivityKit support. */
+  readonly liveActivitySupported?: boolean;
+  /** User preference for native macOS Live Activities. */
+  readonly liveActivityEnabled?: boolean;
+  /** Whether macOS System Settings currently allows Live Activities for this app. */
+  readonly liveActivitySystemEnabled?: boolean;
+}
+
+export interface ShellLiveActivityState {
+  readonly phase: "idle" | "running" | "needs_you" | "completed" | "error";
+  readonly runningCount: number;
+  readonly pendingCount: number;
+  readonly title?: string;
+  readonly subtitle?: string;
+  readonly sessionId?: string;
+  readonly roomId?: string;
+  readonly hostId?: string;
+  readonly hostName?: string;
 }
 
 export interface ShellNotificationState {
@@ -61,6 +79,24 @@ export interface ShellNotificationState {
   readonly sound?: ShellNotificationSoundPreset;
   readonly soundVolume?: number;
   readonly customSoundPath?: string | null;
+  /** True on macOS 27.3+ packaged builds with native ActivityKit support. */
+  readonly liveActivitySupported?: boolean;
+  /** User preference for native macOS Live Activities. */
+  readonly liveActivityEnabled?: boolean;
+  /** Whether macOS System Settings currently allows Live Activities for this app. */
+  readonly liveActivitySystemEnabled?: boolean;
+}
+
+export interface ShellLiveActivityState {
+  readonly phase: "idle" | "running" | "needs_you" | "completed" | "error";
+  readonly runningCount: number;
+  readonly pendingCount: number;
+  readonly title?: string;
+  readonly subtitle?: string;
+  readonly sessionId?: string;
+  readonly roomId?: string;
+  readonly hostId?: string;
+  readonly hostName?: string;
 }
 
 export interface ShellNotificationPayload {
@@ -113,6 +149,10 @@ export interface ShellNotificationBridge {
   pickSoundFile?(): Promise<string | null>;
   /** Shows the unread session count on the application icon; `0` clears it. */
   setBadgeCount?(count: number, sessions?: readonly ShellBadgeSession[]): Promise<boolean>;
+  /** Enables or disables native macOS Live Activities (macOS 27.3+). */
+  setLiveActivityEnabled?(enabled: boolean): Promise<boolean>;
+  /** Pushes the current foreground/background task snapshot to macOS Live Activities. */
+  updateLiveActivity?(state: ShellLiveActivityState): Promise<void>;
   /** Signals the desktop shell that live Web notification delivery is connected and ready for handoff. */
   notifyReady?(handoff?: ShellNotificationHandoffPayload): Promise<void>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;

@@ -39,7 +39,11 @@ import {
   shouldKeepChromiumLocale,
   verifyBuiltElectronRuntimeArchive,
 } from "./electron-runtime.mjs";
-import { createMacosShellInfoPlist, signMacosShellBundle } from "./macos-shell-bundle.mjs";
+import {
+  copyMacosAppBundle,
+  createMacosShellInfoPlist,
+  signMacosShellBundle,
+} from "./macos-shell-bundle.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const require = createRequire(import.meta.url);
@@ -265,6 +269,7 @@ export async function customizeMacosElectronBundle({
   bootstrapPath,
   iconPath,
   nativeBridgePath,
+  liveActivityExtensionPath,
 }) {
   const sourceApp = path.join(extractedDir, "Electron.app");
   if (!existsSync(sourceApp)) {
@@ -361,6 +366,15 @@ export async function customizeMacosElectronBundle({
     const nativeDir = path.join(appDir, "native");
     await mkdir(nativeDir, { recursive: true });
     await copyFile(nativeBridgePath, path.join(nativeDir, "codexhost_macos_bridge.node"));
+  }
+
+  if (liveActivityExtensionPath && existsSync(liveActivityExtensionPath)) {
+    const pluginsDir = path.join(contentsDir, "PlugIns");
+    await mkdir(pluginsDir, { recursive: true });
+    await copyMacosAppBundle(
+      liveActivityExtensionPath,
+      path.join(pluginsDir, path.basename(liveActivityExtensionPath)),
+    );
   }
 
   await pruneChromiumLocales(targetApp, { platform: "darwin" });
@@ -519,6 +533,32 @@ function buildMacosNativeBridge(root, arch, outputPath) {
   return outputPath;
 }
 
+function buildMacosLiveActivityExtensionIfSupported(root, arch, version, outputPath) {
+  const scriptPath = path.join(
+    root,
+    "apps",
+    "desktop-shell",
+    "scripts",
+    "build-macos-live-activity-extension.mjs",
+  );
+  if (!existsSync(scriptPath)) return null;
+  const result = spawnSync(
+    process.execPath,
+    [scriptPath, "--arch", arch, "--version", version, "--output", outputPath, "--optional"],
+    {
+      cwd: root,
+      stdio: "inherit",
+      windowsHide: true,
+    },
+  );
+  if (result.status !== 0) {
+    throw new Error(
+      `build-macos-live-activity-extension failed for arch '${arch}' with status ${result.status}`,
+    );
+  }
+  return existsSync(outputPath) ? outputPath : null;
+}
+
 export async function buildElectronRuntime({
   targetKey,
   outputDir,
@@ -531,6 +571,8 @@ export async function buildElectronRuntime({
   bootstrapPath,
   nativeBridgePath,
   skipNativeBridge = false,
+  liveActivityExtensionPath,
+  skipLiveActivityExtension = false,
   sign = process.platform === "darwin",
   signIdentity,
   requireDeveloperId = process.env.CODEXHOST_REQUIRE_MACOS_DEVELOPER_ID === "1",
@@ -614,6 +656,17 @@ export async function buildElectronRuntime({
           path.join(workDir, "codexhost_macos_bridge.node"),
         );
       }
+      let extensionBundle = liveActivityExtensionPath
+        ? path.resolve(liveActivityExtensionPath)
+        : null;
+      if (!extensionBundle && !skipLiveActivityExtension && process.platform === "darwin") {
+        extensionBundle = buildMacosLiveActivityExtensionIfSupported(
+          root,
+          arch,
+          resolvedRuntimeVersion,
+          path.join(workDir, "CodexHostLiveActivity.appex"),
+        );
+      }
       bundlePath = await customizeMacosElectronBundle({
         extractedDir,
         stageDir,
@@ -621,6 +674,7 @@ export async function buildElectronRuntime({
         bootstrapPath: resolvedBootstrap,
         iconPath: path.join(root, "apps", "desktop-shell", "icons", "AppIcon.icns"),
         nativeBridgePath: bridgeFile,
+        liveActivityExtensionPath: extensionBundle,
       });
       if (!skipFuses) {
         await applyElectronFuses(bundlePath, { fusesModule, root });

@@ -8,29 +8,40 @@ import {
   MACOS_APP_ENTITLEMENTS_PATH,
   MACOS_ELECTRON_ENTITLEMENTS_PATH,
   MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH,
+  MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH,
+  MACOS_LIVE_ACTIVITY_APPEX_RELATIVE,
   MACOS_SHELL_APP_RELATIVE,
   MACOS_SHELL_SIGNATURE_PATH,
   createMacosShellInfoPlist,
   signMacosShellBundle,
   stageMacosShellBundle,
+  syncMacosLiveActivityExtensionVersion,
 } from "../../scripts/release/macos-shell-bundle.mjs";
+import {
+  createLiveActivityExtensionInfoPlist,
+  normalizeMacosBundleVersion,
+} from "../../apps/desktop-shell/scripts/build-macos-live-activity-extension.mjs";
 import { signMacosNpmPackage } from "../../scripts/release/prepare-npm.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 
 describe("platform packagers", () => {
   it("signs macOS app and DMG with hardened runtime, minimal entitlements, and ad-hoc fallback", async () => {
-    const [source, nodeEntitlements, appEntitlements, electronEntitlements, helperEntitlements] =
-      await Promise.all([
-        readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8"),
-        readFile(path.join(root, "scripts/release/macos/entitlements-node.plist"), "utf8"),
-        readFile(path.join(root, "scripts/release/macos/entitlements-app.plist"), "utf8"),
-        readFile(path.join(root, "scripts/release/macos/entitlements-electron.plist"), "utf8"),
-        readFile(
-          path.join(root, "scripts/release/macos/entitlements-electron-helper.plist"),
-          "utf8",
-        ),
-      ]);
+    const [
+      source,
+      nodeEntitlements,
+      appEntitlements,
+      electronEntitlements,
+      helperEntitlements,
+      liveActivityEntitlements,
+    ] = await Promise.all([
+      readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-node.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-app.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-electron.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-electron-helper.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-live-activity.plist"), "utf8"),
+    ]);
     expect(source).toContain('CONTENTS="$APP_PATH/Contents"');
     expect(source).toContain('RESOURCES="$CONTENTS/Resources"');
     expect(source).toContain('"$CONTENTS/Helpers/CodexHost.app"');
@@ -43,6 +54,8 @@ describe("platform packagers", () => {
     expect(source).toContain("entitlements-app.plist");
     expect(source).toContain("entitlements-electron.plist");
     expect(source).toContain("entitlements-electron-helper.plist");
+    expect(source).toContain("entitlements-live-activity.plist");
+    expect(source).toContain("Contents/PlugIns");
     expect(source).toContain("pty.node");
     expect(source).toContain("spawn-helper");
     expect(source).toContain("koffi.node");
@@ -72,6 +85,7 @@ describe("platform packagers", () => {
     expect(source).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
     const shellPlist = createMacosShellInfoPlist("0.26.1");
     expect(shellPlist).toContain("NSMicrophoneUsageDescription");
+    expect(shellPlist).toMatch(/<key>NSSupportsLiveActivities<\/key>\s*<true\/>/u);
     expect(shellPlist).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
     expect(source).toContain("create-dmg");
     expect(source).toContain('--volname "CodexHost"');
@@ -117,15 +131,50 @@ describe("platform packagers", () => {
     );
     expect(helperEntitlements).not.toContain("com.apple.security.device.audio-input");
     expect(helperEntitlements).not.toContain("com.apple.security.get-task-allow");
+    expect(liveActivityEntitlements).toContain("<key>com.apple.security.app-sandbox</key>");
+    expect(liveActivityEntitlements).not.toContain("com.apple.security.get-task-allow");
     if (process.platform === "darwin") {
       for (const plist of [
         "scripts/release/macos/entitlements-node.plist",
         "scripts/release/macos/entitlements-app.plist",
         "scripts/release/macos/entitlements-electron.plist",
         "scripts/release/macos/entitlements-electron-helper.plist",
+        "scripts/release/macos/entitlements-live-activity.plist",
       ]) {
         execFileSync("/usr/bin/plutil", ["-lint", path.join(root, plist)], { stdio: "pipe" });
       }
+    }
+  });
+
+  it("preserves binary Live Activity plists when syncing bundle versions", async () => {
+    const app = await mkdtemp(path.join(os.tmpdir(), "codexhost-binary-plist-"));
+    try {
+      const plist = path.join(app, MACOS_LIVE_ACTIVITY_APPEX_RELATIVE, "Contents", "Info.plist");
+      await mkdir(path.dirname(plist), { recursive: true });
+      if (process.platform !== "darwin") {
+        const binary = Buffer.from("bplist00");
+        await writeFile(plist, binary);
+        await expect(syncMacosLiveActivityExtensionVersion(app, "1.2.3")).rejects.toThrow(
+          /binary plist/iu,
+        );
+        expect(await readFile(plist)).toEqual(binary);
+        await writeFile(plist, "<plist><dict></dict></plist>");
+        await expect(syncMacosLiveActivityExtensionVersion(app, "1.2.3")).rejects.toThrow(
+          /CFBundle/u,
+        );
+        return;
+      }
+      const plutil = (...args) =>
+        execFileSync("/usr/bin/plutil", [...args, plist], { encoding: "utf8" }).trim();
+      await writeFile(plist, createLiveActivityExtensionInfoPlist("1.0.0"));
+      plutil("-convert", "binary1");
+      expect(await syncMacosLiveActivityExtensionVersion(app, "1.2.3-4")).toBe(true);
+      plutil("-lint");
+      expect((await readFile(plist)).subarray(0, 8).toString("ascii")).toBe("bplist00");
+      expect(plutil("-extract", "CFBundleShortVersionString", "raw")).toBe("1.2.3");
+      expect(plutil("-extract", "CFBundleVersion", "raw")).toBe("1.2.3.4");
+    } finally {
+      await rm(app, { recursive: true, force: true });
     }
   });
 
@@ -138,6 +187,7 @@ describe("platform packagers", () => {
         "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib",
         "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
         "Contents/Frameworks/CodexHost Helper.app/Contents/MacOS/CodexHost Helper",
+        "Contents/PlugIns/CodexHostLiveActivity.appex/Contents/MacOS/CodexHostLiveActivity",
         "Contents/MacOS/CodexHost",
       ]) {
         const full = path.join(shellAppPath, relative);
@@ -163,14 +213,53 @@ describe("platform packagers", () => {
         "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
         "Contents/Frameworks/Electron Framework.framework",
         "Contents/Frameworks/CodexHost Helper.app",
+        "Contents/PlugIns/CodexHostLiveActivity.appex",
         "Contents/MacOS/CodexHost",
         ".",
       ]);
-      // Helper app receives helper entitlements (without microphone); main app receives Electron entitlements.
+      // Helper app receives helper entitlements (without microphone); Live Activity extension receives app-sandbox entitlements; main app receives Electron entitlements.
       const helperCall = shellCalls.find(([, args]) =>
         args.at(-1).endsWith("CodexHost Helper.app"),
       );
       expect(helperCall[1]).toContain(MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH);
+      const appexCall = shellCalls.find(([, args]) =>
+        args.at(-1).endsWith("CodexHostLiveActivity.appex"),
+      );
+      expect(appexCall[1]).toContain(MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH);
+
+      // Ad-hoc signing must preserve the sandbox entitlement on the Live Activity .appex.
+      const adHocCalls = [];
+      signMacosShellBundle(shellAppPath, {
+        signIdentity: "-",
+        execFile: (command, args) => adHocCalls.push([command, args]),
+      });
+      const adHocAppexCall = adHocCalls.find(([, args]) =>
+        args.at(-1).endsWith("CodexHostLiveActivity.appex"),
+      );
+      expect(adHocAppexCall[1]).toContain("--entitlements");
+      expect(adHocAppexCall[1]).toContain(MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH);
+
+      // Extension Info.plist converts prerelease/runtime tags to Apple-valid numeric versions and syncs to product version.
+      expect(normalizeMacosBundleVersion("45.8.2-1")).toEqual({
+        shortVersion: "45.8.2",
+        bundleVersion: "45.8.2.1",
+      });
+      const extPlistPath = path.join(
+        shellAppPath,
+        "Contents/PlugIns/CodexHostLiveActivity.appex/Contents/Info.plist",
+      );
+      await writeFile(extPlistPath, createLiveActivityExtensionInfoPlist("45.8.2-1"), "utf8");
+      const rawExtPlist = await readFile(extPlistPath, "utf8");
+      expect(rawExtPlist).toMatch(
+        /<key>CFBundleShortVersionString<\/key>\s*<string>45\.8\.2<\/string>/u,
+      );
+      expect(rawExtPlist).toMatch(/<key>CFBundleVersion<\/key>\s*<string>45\.8\.2\.1<\/string>/u);
+      expect(await syncMacosLiveActivityExtensionVersion(shellAppPath, "0.66.0")).toBe(true);
+      const syncedExtPlist = await readFile(extPlistPath, "utf8");
+      expect(syncedExtPlist).toMatch(
+        /<key>CFBundleShortVersionString<\/key>\s*<string>0\.66\.0<\/string>/u,
+      );
+      expect(syncedExtPlist).toMatch(/<key>CFBundleVersion<\/key>\s*<string>0\.66\.0<\/string>/u);
       const mainAppCall = shellCalls.find(
         ([, args]) => args.includes("--sign") && args.at(-1) === shellAppPath,
       );

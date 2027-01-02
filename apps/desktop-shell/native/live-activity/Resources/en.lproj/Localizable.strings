@@ -1,0 +1,11 @@
+"live_activity.fallback.active" = "Active";
+"live_activity.fallback.completed" = "Finished";
+"live_activity.fallback.error" = "Needs review";
+"live_activity.fallback.needs_you" = "Waiting for your reply";
+"live_activity.fallback.running" = "Work in progress";
+"live_activity.status.action" = "Action";
+"live_activity.status.action_count" = "Action %d";
+"live_activity.status.active" = "Active";
+"live_activity.status.done" = "Done";
+"live_activity.status.error" = "Error";
+"live_activity.status.running" = "Running";

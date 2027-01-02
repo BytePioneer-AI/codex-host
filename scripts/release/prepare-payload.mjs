@@ -44,6 +44,7 @@ import {
   MACOS_SHELL_APP_RELATIVE,
   MACOS_SHELL_BUNDLE_PATHS,
   signMacosShellBundle,
+  syncMacosLiveActivityExtensionVersion,
 } from "./macos-shell-bundle.mjs";
 import { ensureNodeArchive, extractNodeRuntime } from "./node-runtime.mjs";
 import {
@@ -764,6 +765,7 @@ export async function prepareReleasePayload({
       createMacosShellInfoPlist(version),
       "utf8",
     );
+    await syncMacosLiveActivityExtensionVersion(destinationApp, version);
     signMacosShellBundle(destinationApp);
   } else if (target.hostPlatform === "linux") {
     stripLinuxDebugInfo({ packageRoot: payloadRoot });

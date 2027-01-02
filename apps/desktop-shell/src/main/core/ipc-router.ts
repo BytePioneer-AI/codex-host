@@ -7,6 +7,8 @@ import {
   type AppIconPreset,
   type BadgeSession,
   type DownloadStartParams,
+  type LiveActivityPhase,
+  type LiveActivityStatePayload,
   type MenuBarIconPreset,
   type MenuBarIconStatePayload,
   type NotificationMode,
@@ -98,6 +100,8 @@ export interface ShellIpcHandlers {
   notificationPreviewSound(override?: NotificationSoundPatch): Promise<boolean>;
   notificationPickSoundFile(): Promise<string | null>;
   notificationSetBadgeCount(count: number, sessions: readonly BadgeSession[]): Promise<boolean>;
+  notificationSetLiveActivityEnabled(enabled: boolean): Promise<boolean>;
+  notificationUpdateLiveActivity(state: LiveActivityStatePayload): Promise<void>;
   notificationSend(payload: NotificationSendPayload): Promise<boolean>;
   notificationStreamHandoff(payload?: NotificationStreamHandoffPayload): void;
   notificationOpenSettings(): Promise<void>;
@@ -157,6 +161,45 @@ function parseNotificationMode(raw: unknown): NotificationMode {
     return raw;
   }
   throw new Error(`Unsupported notification mode: ${String(raw)}`);
+}
+
+const LIVE_ACTIVITY_PHASES = new Set<LiveActivityPhase>([
+  "idle",
+  "running",
+  "needs_you",
+  "completed",
+  "error",
+]);
+
+function parseLiveActivityState(raw: unknown): LiveActivityStatePayload {
+  const obj = asRecord(raw);
+  const rawPhase = typeof obj.phase === "string" ? obj.phase.trim().toLowerCase() : "idle";
+  const phase: LiveActivityPhase = LIVE_ACTIVITY_PHASES.has(rawPhase as LiveActivityPhase)
+    ? (rawPhase as LiveActivityPhase)
+    : "idle";
+  const runningCount =
+    typeof obj.runningCount === "number" &&
+    Number.isFinite(obj.runningCount) &&
+    obj.runningCount > 0
+      ? Math.floor(obj.runningCount)
+      : 0;
+  const pendingCount =
+    typeof obj.pendingCount === "number" &&
+    Number.isFinite(obj.pendingCount) &&
+    obj.pendingCount > 0
+      ? Math.floor(obj.pendingCount)
+      : 0;
+  return {
+    phase,
+    runningCount,
+    pendingCount,
+    ...(typeof obj.title === "string" ? { title: obj.title } : {}),
+    ...(typeof obj.subtitle === "string" ? { subtitle: obj.subtitle } : {}),
+    ...(typeof obj.sessionId === "string" ? { sessionId: obj.sessionId } : {}),
+    ...(typeof obj.roomId === "string" ? { roomId: obj.roomId } : {}),
+    ...(typeof obj.hostId === "string" ? { hostId: obj.hostId } : {}),
+    ...(typeof obj.hostName === "string" ? { hostName: obj.hostName } : {}),
+  };
 }
 
 const NOTIFICATION_SOUND_SET = new Set<string>(NOTIFICATION_SOUND_PRESETS);
@@ -475,6 +518,10 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
           Number(args.count),
           parseBadgeSessions(args.sessions),
         );
+      case "notification_set_live_activity_enabled":
+        return handlers.notificationSetLiveActivityEnabled(Boolean(args.enabled));
+      case "notification_update_live_activity":
+        return handlers.notificationUpdateLiveActivity(parseLiveActivityState(args.state ?? args));
       case "notification_send":
         return handlers.notificationSend(args.payload as NotificationSendPayload);
       case "notification_stream_handoff":

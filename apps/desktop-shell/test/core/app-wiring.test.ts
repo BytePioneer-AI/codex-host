@@ -257,6 +257,7 @@ const mockEnv = vi.hoisted(() => {
   const downloadStartSpy = vi.fn(async () => {});
   const notificationSetBadgeCountSpy = vi.fn(async (_count: number, _sessions?: unknown) => true);
   const allowSetForegroundAny = vi.fn(() => false);
+  const endLiveActivitiesSpy = vi.fn(async () => {});
   const notificationGetStateSpy = vi.fn(async () => ({
     enabled: initialNotificationState.enabled,
     permission: "granted" as const,
@@ -311,6 +312,7 @@ const mockEnv = vi.hoisted(() => {
         },
         notifications: {
           getState: notificationGetStateSpy,
+          endLiveActivities: endLiveActivitiesSpy,
           requestPermission: vi.fn(async () => "granted" as const),
           setEnabled: vi.fn(async (enabled: boolean) => {
             initialNotificationState = { ...initialNotificationState, enabled };
@@ -380,6 +382,7 @@ const mockEnv = vi.hoisted(() => {
     cookieImportFindOfferSpy,
     downloadStartSpy,
     allowSetForegroundAny,
+    endLiveActivitiesSpy,
     notificationGetStateSpy,
     notificationSetBadgeCountSpy,
     getCapturedNativeHost: () => capturedNativeHost,
@@ -428,6 +431,7 @@ const mockEnv = vi.hoisted(() => {
       cookieImportFindOfferSpy.mockClear();
       downloadStartSpy.mockClear();
       allowSetForegroundAny.mockReset();
+      endLiveActivitiesSpy.mockClear();
       notificationGetStateSpy.mockClear();
       capturedNativeHost = null;
       capturedNativeDeps = null;
@@ -508,6 +512,7 @@ import { LAUNCHER_STOP_TIMEOUT_MS, LauncherBridge } from "../../src/main/core/la
 import { forwardActivationToExistingInstance } from "../../src/main/core/instance.js";
 import { startupLogPath } from "../../src/main/core/startup-log.js";
 import { PreviewWindowManager } from "../../src/main/core/preview-window.js";
+import { STEADY_POLL_INTERVAL_MS } from "../../src/main/core/readiness.js";
 import { startDesktopShell } from "../../src/main/index.js";
 
 const tempDirs: string[] = [];
@@ -585,6 +590,35 @@ afterEach(async () => {
 });
 
 describe("startDesktopShell / ShellApplication real wiring", () => {
+  it("ends Live Activities on disconnect even when loading commits after reconnect", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+    const port = await startDummyLoopbackServer();
+    const login = writeLiveWebReadyFile(dataDir, port);
+    vi.useFakeTimers();
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const win = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(win.loadedUrls.at(-1)).toBe(login));
+    win.webContents.emit("did-navigate", {}, login, 200, "OK");
+    expect(mockEnv.endLiveActivitiesSpy).not.toHaveBeenCalled();
+
+    const nextLogin = writeLiveWebReadyFile(dataDir, port, "new-session");
+    await vi.advanceTimersByTimeAsync(STEADY_POLL_INTERVAL_MS);
+    await vi.waitFor(() => expect(win.loadedUrls.at(-1)).toContain("status=reconnecting"));
+    const loading = win.loadedUrls.at(-1)!;
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
+    win.webContents.emit("did-navigate", {}, login, 200, "OK");
+
+    await vi.waitFor(() => expect(win.loadedUrls.at(-1)).toBe(nextLogin));
+    win.webContents.emit("did-navigate", {}, nextLogin, 200, "OK");
+    win.webContents.emit("did-navigate", {}, loading, 200, "OK");
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
+  });
+
   it("wires index.ts menuActions (returnHome, openWebBrowser with token, openOfficialDesktop via openCodex) and onNotificationSettingsChanged", async () => {
     const dataDir = makeTempDir();
     const fakeLauncher = path.join(dataDir, "codexhost");
@@ -620,6 +654,10 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       expect(mainWin.loadedUrls).toContain(loginUrl);
     });
 
+    mainWin.webContents.emit("did-navigate", {}, loginUrl, 200, "OK");
+    mainWin.webContents.emit("did-navigate-in-page", {}, loginUrl + "#home", true);
+    expect(mockEnv.endLiveActivitiesSpy).not.toHaveBeenCalled();
+
     // Simulate switching to a remote peer
     const remoteUrl = "https://remote-peer.example.com/?session=r1";
     invokeIpc("host_switch_navigate", mainWin.webContents, `http://127.0.0.1:${port}/`, {
@@ -627,6 +665,8 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     });
     mainWin.webContents.url = remoteUrl;
     mainWin.webContents.emit("did-navigate", {}, remoteUrl, 200, "OK");
+
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
 
     // 1. menuActions.returnHome closes sidebar, clears remote origin, and navigates back to homeLogin
     mockEnv.sidebarCloseAllSpy.mockClear();
@@ -1072,12 +1112,14 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     vi.advanceTimersByTime(5 * 60 * 1000 + 50);
     // Must still be alive because controller reports active sidebar tab & download
     expect(mainWin.isDestroyed()).toBe(false);
+    expect(mockEnv.endLiveActivitiesSpy).not.toHaveBeenCalled();
 
     // Clear controller state -> next hibernate cycle destroys the hidden window
     mockEnv.setSidebarHasActiveTab(false);
     mockEnv.setDownloadsHasActive(false);
     vi.advanceTimersByTime(5 * 60 * 1000 + 50);
     expect(mainWin.isDestroyed()).toBe(true);
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
 
     // Also verify sidebarBrowserEnsure failure does NOT leave activeSidebarTab stuck true
     mockEnv.sidebarEnsureSpy.mockRejectedValueOnce(new Error("boom"));

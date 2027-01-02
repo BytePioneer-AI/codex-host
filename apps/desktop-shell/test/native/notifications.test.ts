@@ -1,5 +1,13 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  promises as fsp,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -13,6 +21,7 @@ import {
   type NotificationPermissionState,
   type NotificationSoundConfig,
 } from "../../src/shared/contracts.js";
+import { createLiveActivityController } from "../../src/main/native/live-activity.js";
 import {
   createMacosBridge,
   createOcclusionBridge,
@@ -257,6 +266,7 @@ describe("notification controller", () => {
   const create = (
     permission: NotificationPermissionState = "granted",
     options: {
+      liveActivity?: ReturnType<typeof createLiveActivityController>;
       soundSupported?: boolean;
       pickedFile?: string | null;
       playableFile?: (config: NotificationSoundConfig) => string | null;
@@ -293,6 +303,7 @@ describe("notification controller", () => {
       },
       {
         platform: fake.platform,
+        ...(options.liveActivity ? { liveActivity: options.liveActivity } : {}),
         applyBadge: (count, sessions) => {
           badges.push(count);
           badgeSessions.push(sessions);
@@ -318,6 +329,90 @@ describe("notification controller", () => {
       soundPlayer,
     };
   };
+
+  it("only publishes Live Activities after re-enabling is persisted", async () => {
+    const sync = vi.fn(async () => {});
+    const liveActivity = createLiveActivityController({
+      backend: {
+        supported: true,
+        areSystemActivitiesEnabled: () => true,
+        sync,
+        endAll: async () => {},
+      },
+    });
+    const { controller } = create("granted", { liveActivity });
+    expect(await controller.setLiveActivityEnabled!(false)).toBe(false);
+    const running = { phase: "running", runningCount: 1, pendingCount: 0 } as const;
+    const rename = vi.spyOn(fsp, "rename");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      let failSave!: () => void;
+      const saving = new Promise<void>((resolve) => {
+        rename.mockImplementationOnce(
+          () =>
+            new Promise<void>((_, reject) => {
+              failSave = () => reject(new Error("save failed"));
+              resolve();
+            }),
+        );
+      });
+      const enabling = controller.setLiveActivityEnabled!(true);
+      await saving;
+      const secondEnable = controller.setLiveActivityEnabled!(true);
+      const pendingState = await controller.getState();
+      await controller.updateLiveActivity!(running);
+      await controller.setMode("both");
+      failSave();
+      await expect(enabling).rejects.toThrow("save failed");
+      await expect(secondEnable).resolves.toBe(false);
+      await controller.whenPersisted();
+      expect(await controller.getState()).toMatchObject({ liveActivityEnabled: false });
+      expect(pendingState.liveActivityEnabled).toBe(false);
+      expect(loadNotificationRecord(dir)).toMatchObject({
+        mode: "both",
+        liveActivityEnabled: false,
+      });
+      expect(sync).not.toHaveBeenCalled();
+    } finally {
+      rename.mockRestore();
+      log.mockRestore();
+    }
+
+    expect(await controller.setLiveActivityEnabled!(true)).toBe(true);
+    expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(true);
+    await controller.updateLiveActivity!(running);
+    expect(sync).toHaveBeenCalledWith(expect.objectContaining({ phase: "running" }));
+    controller.dispose();
+  });
+
+  it("keeps Live Activities enabled when overlapping disables roll back", async () => {
+    const endAll = vi.fn(async () => {});
+    const liveActivity = createLiveActivityController({
+      backend: {
+        supported: true,
+        areSystemActivitiesEnabled: () => true,
+        sync: async () => {},
+        endAll,
+      },
+    });
+    const { controller } = create("granted", { liveActivity });
+    await controller.setLiveActivityEnabled!(true);
+    const rename = vi.spyOn(fsp, "rename").mockRejectedValueOnce(new Error("save failed"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const first = controller.setLiveActivityEnabled!(false);
+      const second = controller.setLiveActivityEnabled!(false);
+      await expect(first).rejects.toThrow("save failed");
+      await expect(second).resolves.toBe(true);
+      expect((await controller.getState()).liveActivityEnabled).toBe(true);
+      expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(true);
+      expect(endAll).not.toHaveBeenCalled();
+    } finally {
+      rename.mockRestore();
+      log.mockRestore();
+      controller.dispose();
+    }
+  });
 
   it("reports real permission and persists enabled/mode/sound across restarts", async () => {
     const { controller } = create("prompt");

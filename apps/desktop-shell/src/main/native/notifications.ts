@@ -25,6 +25,7 @@ import {
   SHELL_BUNDLE_ID,
   type BadgeSession,
   type BuiltinNotificationSound,
+  type LiveActivityStatePayload,
   type NativeNotificationController,
   type NotificationClickPayload,
   type NotificationMode,
@@ -36,6 +37,7 @@ import {
   type NotificationStatePayload,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
+import type { LiveActivityController } from "./live-activity.js";
 import type { MacosBridge } from "./macos-bridge.js";
 import {
   isBuiltinNotificationSound,
@@ -73,6 +75,7 @@ export interface NotificationRecord {
   sound: NotificationSoundPreset;
   soundVolume: number;
   customSoundPath: string | null;
+  liveActivityEnabled?: boolean;
 }
 
 export interface SanitizedNotification {
@@ -129,6 +132,7 @@ export function loadNotificationRecord(
         sound?: unknown;
         soundVolume?: unknown;
         customSoundPath?: unknown;
+        liveActivityEnabled?: unknown;
       };
       return {
         enabled: record.enabled,
@@ -136,6 +140,9 @@ export function loadNotificationRecord(
         sound: restoreSound(record.sound, presets),
         soundVolume: normalizeNotificationSoundVolume(record.soundVolume),
         customSoundPath: sanitizeCustomSoundPath(record.customSoundPath),
+        ...(typeof record.liveActivityEnabled === "boolean"
+          ? { liveActivityEnabled: record.liveActivityEnabled }
+          : {}),
       };
     }
   } catch {}
@@ -165,6 +172,9 @@ export async function persistNotificationRecord(
         sound: record.sound,
         soundVolume: record.soundVolume,
         customSoundPath: record.customSoundPath,
+        ...(typeof record.liveActivityEnabled === "boolean"
+          ? { liveActivityEnabled: record.liveActivityEnabled }
+          : {}),
       })}\n`,
     );
     await handle.sync();
@@ -238,19 +248,25 @@ export class NotificationState {
   private soundValue: NotificationSoundPreset;
   private soundVolumeValue: number;
   private customSoundPathValue: string | null;
+  private liveActivityEnabledValue: boolean;
+  private liveActivityExplicitlySet: boolean;
   private badgeCount = 0;
   private readonly recentSends: number[] = [];
   private readonly lastSendByTag = new Map<string, number>();
   private readonly recentEventIds = new Map<string, number>();
 
   constructor(
-    record: Pick<NotificationRecord, "enabled" | "mode"> & Partial<NotificationSoundConfig>,
+    record: Pick<NotificationRecord, "enabled" | "mode"> &
+      Partial<NotificationSoundConfig> & { liveActivityEnabled?: boolean },
   ) {
     this.enabledValue = record.enabled;
     this.modeValue = record.mode;
     this.soundValue = parseNotificationSoundPreset(record.sound);
     this.soundVolumeValue = normalizeNotificationSoundVolume(record.soundVolume);
     this.customSoundPathValue = sanitizeCustomSoundPath(record.customSoundPath);
+    this.liveActivityExplicitlySet = typeof record.liveActivityEnabled === "boolean";
+    this.liveActivityEnabledValue =
+      typeof record.liveActivityEnabled === "boolean" ? record.liveActivityEnabled : true;
   }
 
   get enabled(): boolean {
@@ -273,6 +289,17 @@ export class NotificationState {
     return this.customSoundPathValue;
   }
 
+  get liveActivityEnabled(): boolean {
+    return this.liveActivityEnabledValue;
+  }
+
+  setLiveActivityEnabled(enabled: boolean): boolean {
+    const changed = !this.liveActivityExplicitlySet || this.liveActivityEnabledValue !== enabled;
+    this.liveActivityExplicitlySet = true;
+    this.liveActivityEnabledValue = enabled;
+    return changed;
+  }
+
   soundConfig(): NotificationSoundConfig {
     return {
       sound: this.soundValue,
@@ -288,6 +315,9 @@ export class NotificationState {
       sound: this.soundValue,
       soundVolume: this.soundVolumeValue,
       customSoundPath: this.customSoundPathValue,
+      ...(this.liveActivityExplicitlySet
+        ? { liveActivityEnabled: this.liveActivityEnabledValue }
+        : {}),
     };
   }
 
@@ -555,6 +585,8 @@ export interface NotificationControllerDeps {
   pickSoundFile?(): Promise<string | null>;
   /** Validates a custom sound file path before saving it. */
   validateCustomSoundFile?(filePath: string): string | null;
+  /** Optional native macOS Live Activities controller (macOS 27.3+). */
+  liveActivity?: LiveActivityController;
   /** Called after enable/mode/sound changes (for example to sync the macOS Dock policy). */
   onSettingsChanged?(record: NotificationRecord): void;
   now?(): number;
@@ -582,6 +614,8 @@ export function createNotificationController(
     authorizedCustomPaths.add(state.customSoundPath);
   }
   let pendingClick: NotificationClickPayload | null = null;
+  let liveActivityEnablePending = false;
+  const liveActivityEnabled = () => state.liveActivityEnabled && !liveActivityEnablePending;
   let lastPersisted: string = JSON.stringify(state.record());
   let persistChain: Promise<void> = Promise.resolve();
 
@@ -597,6 +631,32 @@ export function createNotificationController(
         console.error("CodexHost: could not save desktop shell notification state", error);
       }
     });
+  };
+
+  const persistNowOrThrow = async (previousRecord: NotificationRecord): Promise<void> => {
+    let writeError: unknown = null;
+    persistChain = persistChain.then(async () => {
+      const record = state.record();
+      const serialized = JSON.stringify(record);
+      if (serialized === lastPersisted) return;
+      try {
+        await persistNotificationRecord(ctx.dataDir, record);
+        lastPersisted = serialized;
+      } catch (error) {
+        // Roll back before queued settings writes read the record.
+        state.setLiveActivityEnabled(
+          typeof previousRecord.liveActivityEnabled === "boolean"
+            ? previousRecord.liveActivityEnabled
+            : true,
+        );
+        writeError = error;
+        console.error("CodexHost: could not save desktop shell notification state", error);
+      }
+    });
+    await persistChain;
+    if (writeError !== null) {
+      throw writeError;
+    }
   };
 
   const hasUnsavedState = () => JSON.stringify(state.record()) !== lastPersisted;
@@ -644,6 +704,7 @@ export function createNotificationController(
     async getState(includeSounds = false): Promise<NotificationStatePayload> {
       const builtinSounds = includeSounds ? await deps.soundPlayer?.builtinSounds() : undefined;
       const permission = await queryPermission();
+      const liveActivitySupported = deps.liveActivity?.supported === true;
       return {
         enabled: state.enabled,
         permission,
@@ -654,6 +715,13 @@ export function createNotificationController(
         sound: state.sound,
         soundVolume: state.soundVolume,
         customSoundPath: state.customSoundPath,
+        ...(liveActivitySupported
+          ? {
+              liveActivitySupported: true,
+              liveActivityEnabled: liveActivityEnabled(),
+              liveActivitySystemEnabled: deps.liveActivity?.areSystemActivitiesEnabled() === true,
+            }
+          : {}),
       };
     },
 
@@ -772,6 +840,40 @@ export function createNotificationController(
       return active;
     },
 
+    async setLiveActivityEnabled(enabled) {
+      const value = enabled === true;
+      const previousRecord = state.record();
+      const changed = state.setLiveActivityEnabled(value);
+      if (changed || hasUnsavedState()) {
+        const reEnabling = value && previousRecord.liveActivityEnabled === false;
+        if (reEnabling) liveActivityEnablePending = true;
+        try {
+          await persistNowOrThrow(previousRecord);
+        } finally {
+          if (reEnabling) liveActivityEnablePending = false;
+        }
+        if (changed) {
+          deps.onSettingsChanged?.(state.record());
+        }
+      }
+      if (!value && !state.liveActivityEnabled) {
+        try {
+          await deps.liveActivity?.endAll(true);
+        } catch (error) {
+          console.warn("CodexHost: could not end Live Activities after disabling them", error);
+        }
+      }
+      return liveActivityEnabled();
+    },
+
+    async endLiveActivities() {
+      await deps.liveActivity?.endAll(true);
+    },
+
+    async updateLiveActivity(liveActivityState: LiveActivityStatePayload) {
+      await deps.liveActivity?.sync(liveActivityState, liveActivityEnabled());
+    },
+
     async send(payload) {
       const sanitized = sanitizeNotificationPayload(payload);
       if (!sanitized) return false;
@@ -850,6 +952,7 @@ export function createNotificationController(
     },
 
     dispose() {
+      deps.liveActivity?.dispose();
       deps.soundPlayer?.dispose();
       platform.dispose();
     },

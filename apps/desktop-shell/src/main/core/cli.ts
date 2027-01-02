@@ -131,6 +131,37 @@ export function parseCodexHostUrl(
 
   const host = url.hostname;
   const pathname = url.pathname;
+  const isOpenAction =
+    (host === "open" && (pathname === "" || pathname === "/")) ||
+    (host === "" && (pathname === "/open" || pathname === "/open/"));
+  if (isOpenAction) {
+    const pairs = Array.from(url.searchParams.entries());
+    let roomId: string | null = null;
+    let sessionId: string | null = null;
+    for (const [key, value] of pairs) {
+      if (key !== "roomId" && key !== "sessionId" && key !== "hostId" && key !== "hostName") {
+        continue;
+      }
+      if (value.length > 256 || hasControlChars(value)) {
+        return { ok: false, reason: "invalid open target parameter" };
+      }
+      const trimmed = value.trim();
+      if (key === "roomId" && trimmed.length > 0) roomId = trimmed;
+      if (key === "sessionId" && trimmed.length > 0) sessionId = trimmed;
+    }
+    const openQuery = new URLSearchParams();
+    if (roomId !== null) {
+      openQuery.append("room", roomId);
+    } else if (sessionId !== null) {
+      openQuery.append("session", sessionId);
+    }
+    const route = openQuery.size > 0 ? `/?${openQuery.toString()}` : "/";
+    if (!validHostRoute(route)) {
+      return { ok: false, reason: "open route exceeds the supported length" };
+    }
+    return { ok: true, route };
+  }
+
   const validAction =
     (host === "new" && (pathname === "" || pathname === "/")) ||
     (host === "" && (pathname === "/new" || pathname === "/new/"));

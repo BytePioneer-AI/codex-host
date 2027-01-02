@@ -114,6 +114,13 @@ export function installNotificationBridge(
         sound: normalizeSound(raw?.sound),
         soundVolume: normalizeSoundVolume(raw?.soundVolume),
         customSoundPath: normalizeSoundPath(raw?.customSoundPath),
+        ...(raw?.liveActivitySupported === true
+          ? {
+              liveActivitySupported: true,
+              liveActivityEnabled: raw?.liveActivityEnabled !== false,
+              liveActivitySystemEnabled: raw?.liveActivitySystemEnabled === true,
+            }
+          : {}),
       };
     },
     requestPermission: async () =>
@@ -142,6 +149,28 @@ export function installNotificationBridge(
           ...(Array.isArray(sessions) ? { sessions } : {}),
         }),
       );
+    },
+    setLiveActivityEnabled: async (enabled: boolean) =>
+      Boolean(
+        await invoke("notification_set_live_activity_enabled", { enabled: Boolean(enabled) }),
+      ),
+    updateLiveActivity: async (state: Record<string, unknown>) => {
+      const record = state && typeof state === "object" ? state : {};
+      const runningCount = Math.floor(Number(record.runningCount));
+      const pendingCount = Math.floor(Number(record.pendingCount));
+      await invoke("notification_update_live_activity", {
+        state: {
+          phase: typeof record.phase === "string" ? record.phase : "idle",
+          runningCount: Number.isFinite(runningCount) && runningCount > 0 ? runningCount : 0,
+          pendingCount: Number.isFinite(pendingCount) && pendingCount > 0 ? pendingCount : 0,
+          ...(typeof record.title === "string" ? { title: record.title } : {}),
+          ...(typeof record.subtitle === "string" ? { subtitle: record.subtitle } : {}),
+          ...(typeof record.sessionId === "string" ? { sessionId: record.sessionId } : {}),
+          ...(typeof record.roomId === "string" ? { roomId: record.roomId } : {}),
+          ...(typeof record.hostId === "string" ? { hostId: record.hostId } : {}),
+          ...(typeof record.hostName === "string" ? { hostName: record.hostName } : {}),
+        },
+      });
     },
     send: async (payload: Record<string, unknown>) =>
       Boolean(

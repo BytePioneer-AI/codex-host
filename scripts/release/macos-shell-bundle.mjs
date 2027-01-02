@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
-import { chmod, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const MACOS_SHELL_APP_RELATIVE = "libexec/CodexHost.app";
@@ -34,6 +34,12 @@ export const MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH = path.resolve(
   "macos",
   "entitlements-electron-helper.plist",
 );
+export const MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH = path.resolve(
+  import.meta.dirname,
+  "macos",
+  "entitlements-live-activity.plist",
+);
+export const MACOS_LIVE_ACTIVITY_APPEX_RELATIVE = "Contents/PlugIns/CodexHostLiveActivity.appex";
 
 function escapeXml(value) {
   return String(value)
@@ -132,6 +138,8 @@ export function createMacosShellInfoPlist(version) {
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>CodexHost uses the microphone for voice input.</string>
+  <key>NSSupportsLiveActivities</key>
+  <true/>
 </dict>
 </plist>
 `;
@@ -158,15 +166,17 @@ export async function copyMacosAppBundle(
  * 2. Standalone framework helper executables (e.g., `chrome_crashpad_handler`, `ShipIt`)
  * 3. Nested `.framework` bundles (deepest first)
  * 4. Nested `*Helper*.app` bundles
+ * 5. Embedded app extensions (`Contents/PlugIns/*.appex`)
  */
 export function collectMacosElectronSigningTargets(appPath) {
   const libraries = [];
   const frameworkHelpers = [];
   const frameworks = [];
   const helperApps = [];
+  const appExtensions = [];
 
   if (!existsSync(appPath)) {
-    return { libraries, frameworkHelpers, frameworks, helperApps };
+    return { libraries, frameworkHelpers, frameworks, helperApps, appExtensions };
   }
 
   function walk(directory) {
@@ -181,6 +191,8 @@ export function collectMacosElectronSigningTargets(appPath) {
         walk(fullPath);
         if (entry.name.endsWith(".framework")) {
           frameworks.push(fullPath);
+        } else if (entry.name.endsWith(".appex")) {
+          appExtensions.push(fullPath);
         } else if (
           entry.name.endsWith(".app") &&
           fullPath !== appPath &&
@@ -217,7 +229,61 @@ export function collectMacosElectronSigningTargets(appPath) {
     return depthDiff !== 0 ? depthDiff : left.localeCompare(right);
   });
   helperApps.sort();
-  return { libraries, frameworkHelpers, frameworks, helperApps };
+  appExtensions.sort();
+  return { libraries, frameworkHelpers, frameworks, helperApps, appExtensions };
+}
+
+function normalizeMacosBundleVersion(rawVersion) {
+  const trimmed = String(rawVersion ?? "").trim();
+  const match = /^(\d+(?:\.\d+){0,2})(?:[-.](\d+))?(?:[^0-9].*)?$/u.exec(trimmed);
+  if (!match) {
+    throw new Error(`Invalid macOS bundle version: '${trimmed}'`);
+  }
+  const shortVersion = match[1];
+  const bundleVersion = match[2] ? `${shortVersion}.${match[2]}` : shortVersion;
+  return { shortVersion, bundleVersion };
+}
+
+/**
+ * Keeps the embedded Live Activity extension's `Info.plist` version aligned with
+ * the packaged `CodexHost.app` product version (using numeric-only Apple bundle versions).
+ */
+export async function syncMacosLiveActivityExtensionVersion(appPath, version) {
+  const plistPath = path.join(
+    appPath,
+    MACOS_LIVE_ACTIVITY_APPEX_RELATIVE,
+    "Contents",
+    "Info.plist",
+  );
+  if (!existsSync(plistPath)) return false;
+  const { shortVersion, bundleVersion } = normalizeMacosBundleVersion(version);
+  const buffer = await readFile(plistPath);
+  if (process.platform === "darwin") {
+    for (const [key, value] of [
+      ["CFBundleShortVersionString", shortVersion],
+      ["CFBundleVersion", bundleVersion],
+    ]) {
+      execFileSync("/usr/bin/plutil", ["-replace", key, "-string", value, plistPath], {
+        stdio: "pipe",
+      });
+    }
+    return true;
+  }
+  if (buffer.subarray(0, 8).toString("ascii") === "bplist00") {
+    throw new Error(`Updating a binary plist requires macOS plutil: ${plistPath}`);
+  }
+  let plist = buffer.toString("utf8");
+  const shortKey = /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/u;
+  const buildKey = /(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/u;
+  if (!shortKey.test(plist) || !buildKey.test(plist)) {
+    throw new Error(
+      `Expected CFBundleShortVersionString and CFBundleVersion strings in ${plistPath}`,
+    );
+  }
+  plist = plist.replace(shortKey, `$1${escapeXml(shortVersion)}$2`);
+  plist = plist.replace(buildKey, `$1${escapeXml(bundleVersion)}$2`);
+  await writeFile(plistPath, plist, "utf8");
+  return true;
 }
 
 function codesignLibrary(target, identity, execFile) {
@@ -228,9 +294,20 @@ function codesignLibrary(target, identity, execFile) {
   execFile("/usr/bin/codesign", args, { stdio: "pipe" });
 }
 
-function codesignExecutable(target, identity, entitlementsPath, execFile) {
+function codesignExecutable(
+  target,
+  identity,
+  entitlementsPath,
+  execFile,
+  { applyEntitlementsWhenAdHoc = false } = {},
+) {
   if (identity === "-") {
-    execFile("/usr/bin/codesign", ["--force", "--sign", "-", target], { stdio: "pipe" });
+    const args = ["--force"];
+    if (applyEntitlementsWhenAdHoc && entitlementsPath) {
+      args.push("--entitlements", entitlementsPath);
+    }
+    args.push("--sign", "-", target);
+    execFile("/usr/bin/codesign", args, { stdio: "pipe" });
     return;
   }
   const args = ["--force", "--options", "runtime", "--timestamp"];
@@ -243,7 +320,7 @@ function codesignExecutable(target, identity, entitlementsPath, execFile) {
 
 /**
  * Performs strict bottom-up macOS deep code signing on `CodexHost.app`:
- * `.dylib`/`.so`/`.node` -> framework helpers -> `.framework` -> `*Helper*.app` -> `CodexHost.app`
+ * `.dylib`/`.so`/`.node` -> framework helpers -> `.framework` -> `*Helper*.app` -> `*.appex` -> `CodexHost.app`
  * followed by `codesign --verify --deep --strict`.
  */
 export function signMacosShellBundle(
@@ -253,10 +330,11 @@ export function signMacosShellBundle(
     execFile = execFileSync,
     mainEntitlements = MACOS_ELECTRON_ENTITLEMENTS_PATH,
     helperEntitlements = MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH,
+    liveActivityEntitlements = MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH,
   } = {},
 ) {
   const identity = signIdentity ?? (process.env.CODEXHOST_MACOS_SIGN_IDENTITY || "-");
-  const { libraries, frameworkHelpers, frameworks, helperApps } =
+  const { libraries, frameworkHelpers, frameworks, helperApps, appExtensions } =
     collectMacosElectronSigningTargets(appPath);
 
   for (const library of libraries) {
@@ -270,6 +348,11 @@ export function signMacosShellBundle(
   }
   for (const helperApp of helperApps) {
     codesignExecutable(helperApp, identity, helperEntitlements, execFile);
+  }
+  for (const extension of appExtensions) {
+    codesignExecutable(extension, identity, liveActivityEntitlements, execFile, {
+      applyEntitlementsWhenAdHoc: true,
+    });
   }
 
   // Bind Info.plist (CFBundleIdentifier = com.codexhost.shell) and seal bundle resources so

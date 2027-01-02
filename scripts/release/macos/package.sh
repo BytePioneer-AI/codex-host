@@ -200,6 +200,7 @@ ENTITLEMENTS_NODE="$SCRIPT_DIR/entitlements-node.plist"
 ENTITLEMENTS_APP="$SCRIPT_DIR/entitlements-app.plist"
 ENTITLEMENTS_ELECTRON="$SCRIPT_DIR/entitlements-electron.plist"
 ENTITLEMENTS_ELECTRON_HELPER="$SCRIPT_DIR/entitlements-electron-helper.plist"
+ENTITLEMENTS_LIVE_ACTIVITY="$SCRIPT_DIR/entitlements-live-activity.plist"
 
 codesign_library() {
   local target="$1"
@@ -284,6 +285,17 @@ if [[ -d "$CONTENTS/Helpers/CodexHost.app" ]]; then
     while IFS= read -r -d '' helper_app; do
       codesign_executable "$helper_app" "$ENTITLEMENTS_ELECTRON_HELPER"
     done < <(find "$SHELL_APP/Contents/Frameworks" -maxdepth 1 -type d -name '*Helper*.app' -print0 | LC_ALL=C sort -z)
+  fi
+
+  # 4.5. Embedded app extensions (Contents/PlugIns/*.appex, e.g. macOS 27.3+ Live Activities)
+  if [[ -d "$SHELL_APP/Contents/PlugIns" ]]; then
+    while IFS= read -r -d '' app_ext; do
+      if [[ "$SIGN_IDENTITY" == "-" ]]; then
+        /usr/bin/codesign --force --entitlements "$ENTITLEMENTS_LIVE_ACTIVITY" --sign - "$app_ext"
+      else
+        codesign_executable "$app_ext" "$ENTITLEMENTS_LIVE_ACTIVITY"
+      fi
+    done < <(find "$SHELL_APP/Contents/PlugIns" -maxdepth 1 -type d -name '*.appex' -print0 | LC_ALL=C sort -z)
   fi
 
   # 5. Main CodexHost.app executable and bundle with Electron entitlements

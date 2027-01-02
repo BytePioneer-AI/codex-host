@@ -1,10 +1,9 @@
 /**
  * Owning-host image thumbnail preview contract, bounded Worker-thread scheduler,
- * single-flight cancellation, and bounded LRU memory/disk cache.
+ * single-flight cancellation, and bounded LRU memory cache.
  */
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import {
@@ -23,7 +22,6 @@ import {
   type ThumbnailTransformOutput,
 } from "./image-preview-codec.ts";
 import type { ThumbnailWorkerRequest, ThumbnailWorkerResponse } from "./image-thumbnail-worker.ts";
-import type { DataDir } from "./store.ts";
 
 export {
   computeThumbnailTargetSize,
@@ -50,10 +48,7 @@ const DEFAULT_MAX_MEMORY_ENTRIES = 128;
 const DEFAULT_MAX_MEMORY_BYTES = 24 * 1024 * 1024;
 const DEFAULT_MAX_PASSTHROUGH_ENTRIES = 512;
 const DEFAULT_MAX_CONCURRENT = 2;
-const DEFAULT_MAX_DISK_ENTRIES = 512;
-const DEFAULT_MAX_DISK_BYTES = 64 * 1024 * 1024;
 const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 30_000;
-const DISK_CACHE_MAGIC = Buffer.from("CHTH\x01", "binary");
 const STRICT_PREVIEW_WIDTH_PATTERN = /^[1-9]\d{0,4}$/u;
 
 export interface ImagePreviewRequest {
@@ -86,9 +81,6 @@ export interface ImagePreviewThumbnailServiceOptions {
   readonly maxMemoryBytes?: number;
   readonly maxConcurrent?: number;
   readonly maxDecodePixels?: number;
-  readonly cacheDir?: string;
-  readonly maxDiskEntries?: number;
-  readonly maxDiskBytes?: number;
   readonly workerScript?: string;
   readonly workerIdleTimeoutMs?: number;
 }
@@ -197,8 +189,6 @@ export function matchesExactNonWildcardETag(condition: string | undefined, etag:
   return trimmed.split(",").some((part) => part.trim().replace(/^W\//u, "") === target);
 }
 
-/* =========================== Disk Cache Serialization =========================== */
-
 interface CachedThumbnailEntry {
   readonly bytes: Buffer;
   readonly mediaType: string;
@@ -207,65 +197,6 @@ interface CachedThumbnailEntry {
   readonly originalWidth: number;
   readonly originalHeight: number;
   readonly etag: string;
-}
-
-function diskFileName(cacheKey: string): string {
-  const hash = createHash("sha256").update(cacheKey).digest("hex");
-  return `${hash}.chthumb`;
-}
-
-function serializeDiskEntry(entry: CachedThumbnailEntry): Buffer {
-  const meta = Buffer.from(
-    JSON.stringify({
-      mediaType: entry.mediaType,
-      width: entry.width,
-      height: entry.height,
-      originalWidth: entry.originalWidth,
-      originalHeight: entry.originalHeight,
-      etag: entry.etag,
-    }),
-    "utf8",
-  );
-  const header = Buffer.allocUnsafe(DISK_CACHE_MAGIC.length + 4);
-  DISK_CACHE_MAGIC.copy(header, 0);
-  header.writeUInt32BE(meta.length, DISK_CACHE_MAGIC.length);
-  return Buffer.concat([header, meta, entry.bytes]);
-}
-
-function parseDiskEntry(raw: Buffer, expectedEtag: string): CachedThumbnailEntry | undefined {
-  if (raw.length < DISK_CACHE_MAGIC.length + 4) return undefined;
-  if (!raw.subarray(0, DISK_CACHE_MAGIC.length).equals(DISK_CACHE_MAGIC)) return undefined;
-  const metaLen = raw.readUInt32BE(DISK_CACHE_MAGIC.length);
-  const metaStart = DISK_CACHE_MAGIC.length + 4;
-  const metaEnd = metaStart + metaLen;
-  if (metaLen === 0 || metaLen > 4096 || metaEnd >= raw.length) return undefined;
-  try {
-    const parsed = JSON.parse(raw.subarray(metaStart, metaEnd).toString("utf8")) as Record<
-      string,
-      unknown
-    >;
-    if (
-      parsed.etag !== expectedEtag ||
-      (parsed.mediaType !== "image/jpeg" && parsed.mediaType !== "image/png") ||
-      typeof parsed.width !== "number" ||
-      typeof parsed.height !== "number" ||
-      typeof parsed.originalWidth !== "number" ||
-      typeof parsed.originalHeight !== "number"
-    ) {
-      return undefined;
-    }
-    return {
-      bytes: raw.subarray(metaEnd),
-      mediaType: parsed.mediaType,
-      width: parsed.width,
-      height: parsed.height,
-      originalWidth: parsed.originalWidth,
-      originalHeight: parsed.originalHeight,
-      etag: parsed.etag,
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 /* =========================== Bounded Worker Resolution =========================== */
@@ -367,11 +298,8 @@ export class ImagePreviewThumbnailService {
   private readonly maxMemoryBytes: number;
   private readonly maxConcurrent: number;
   private readonly maxDecodePixels: number;
-  private readonly maxDiskEntries: number;
-  private readonly maxDiskBytes: number;
   private readonly workerIdleTimeoutMs: number;
   private readonly explicitWorkerScript: string | undefined;
-  private cacheDir: string | undefined;
 
   private readonly memoryCache = new Map<string, CachedThumbnailEntry>();
   private memoryBytes = 0;
@@ -384,33 +312,17 @@ export class ImagePreviewThumbnailService {
   private disposed = false;
   private readonly waiters: QueueWaiter[] = [];
   private readonly idleWorkers: IdleWorkerEntry[] = [];
-  private diskWritesSincePrune = 0;
 
   constructor(options: ImagePreviewThumbnailServiceOptions = {}) {
     this.maxMemoryEntries = Math.max(1, options.maxMemoryEntries ?? DEFAULT_MAX_MEMORY_ENTRIES);
     this.maxMemoryBytes = Math.max(64 * 1024, options.maxMemoryBytes ?? DEFAULT_MAX_MEMORY_BYTES);
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
     this.maxDecodePixels = Math.max(1, options.maxDecodePixels ?? MAX_SOURCE_DECODE_PIXELS);
-    this.maxDiskEntries = Math.max(1, options.maxDiskEntries ?? DEFAULT_MAX_DISK_ENTRIES);
-    this.maxDiskBytes = Math.max(256 * 1024, options.maxDiskBytes ?? DEFAULT_MAX_DISK_BYTES);
     this.workerIdleTimeoutMs = Math.max(
       1_000,
       options.workerIdleTimeoutMs ?? DEFAULT_WORKER_IDLE_TIMEOUT_MS,
     );
     this.explicitWorkerScript = options.workerScript;
-    if (options.cacheDir) {
-      this.configureDiskCache(options.cacheDir);
-    }
-  }
-
-  configureDiskCache(directory: string): void {
-    try {
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      if (lstatSync(directory).isSymbolicLink()) return;
-      this.cacheDir = realpathSync.native(directory);
-    } catch {
-      this.cacheDir = undefined;
-    }
   }
 
   clear(): void {
@@ -497,64 +409,6 @@ export class ImagePreviewThumbnailService {
       const oldest = this.passthroughCache.values().next().value;
       if (oldest === undefined) break;
       this.passthroughCache.delete(oldest);
-    }
-  }
-
-  private async readFromDisk(
-    key: string,
-    expectedEtag: string,
-  ): Promise<CachedThumbnailEntry | undefined> {
-    if (!this.cacheDir) return undefined;
-    try {
-      const raw = await readFile(join(this.cacheDir, diskFileName(key)));
-      return parseDiskEntry(raw, expectedEtag);
-    } catch {
-      return undefined;
-    }
-  }
-
-  private async writeToDisk(key: string, entry: CachedThumbnailEntry): Promise<void> {
-    if (!this.cacheDir) return;
-    const dir = this.cacheDir;
-    const target = join(dir, diskFileName(key));
-    const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-    try {
-      await writeFile(tmp, serializeDiskEntry(entry), { mode: 0o600 });
-      await rename(tmp, target);
-      this.diskWritesSincePrune += 1;
-      if (this.diskWritesSincePrune >= 16) {
-        this.diskWritesSincePrune = 0;
-        void this.pruneDiskCache(dir);
-      }
-    } catch {
-      await unlink(tmp).catch(() => undefined);
-    }
-  }
-
-  private async pruneDiskCache(dir: string): Promise<void> {
-    try {
-      const names = await readdir(dir);
-      const entries: Array<{ path: string; size: number; mtimeMs: number }> = [];
-      let totalBytes = 0;
-      for (const name of names) {
-        if (!name.endsWith(".chthumb")) continue;
-        const fullPath = join(dir, name);
-        const info = await stat(fullPath).catch(() => undefined);
-        if (!info?.isFile()) continue;
-        entries.push({ path: fullPath, size: info.size, mtimeMs: info.mtimeMs });
-        totalBytes += info.size;
-      }
-      if (entries.length <= this.maxDiskEntries && totalBytes <= this.maxDiskBytes) return;
-      entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
-      let remainingCount = entries.length;
-      for (const item of entries) {
-        if (remainingCount <= this.maxDiskEntries && totalBytes <= this.maxDiskBytes) break;
-        await unlink(item.path).catch(() => undefined);
-        remainingCount -= 1;
-        totalBytes = Math.max(0, totalBytes - item.size);
-      }
-    } catch {
-      // Disk pruning is best-effort.
     }
   }
 
@@ -811,13 +665,6 @@ export class ImagePreviewThumbnailService {
     if (this.passthroughCache.has(key)) return this.passthroughResult(source);
 
     const expectedEtag = thumbnailVariantETag(source.leaf, preview.previewWidth);
-    const fromDisk = await this.readFromDisk(key, expectedEtag);
-    if (signal?.aborted) throw abortError(signal);
-    if (fromDisk) {
-      this.storeInMemory(key, fromDisk);
-      return this.thumbnailResult(fromDisk);
-    }
-
     let flight = this.inFlight.get(key);
     if (flight && flight.controller.signal.aborted) {
       if (this.inFlight.get(key) === flight) this.inFlight.delete(key);
@@ -959,24 +806,18 @@ export class ImagePreviewThumbnailService {
       };
       if (signal?.aborted) throw abortError(signal);
       this.storeInMemory(key, entry);
-      void this.writeToDisk(key, entry);
       return { kind: "thumbnail", entry };
     } catch (error) {
       if (isThumbnailAbortError(error) || signal?.aborted) {
         throw abortError(signal);
       }
-      this.rememberPassthrough(key);
+      // Worker startup or execution failures may recover on the next request.
       return { kind: "passthrough" };
     }
   }
 }
 
 export const sharedImagePreviewThumbnails = new ImagePreviewThumbnailService();
-
-/** Attach the Web server's DataDir so generated thumbnails survive Host restarts under a byte cap. */
-export function configureSharedImageThumbnailCacheDir(data: DataDir): void {
-  sharedImagePreviewThumbnails.configureDiskCache(data.path("cache", "image-thumbnails"));
-}
 
 export interface HttpImagePreviewResult extends ImagePreviewResolution {
   readonly notModified: boolean;

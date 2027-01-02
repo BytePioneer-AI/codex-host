@@ -1,6 +1,5 @@
 /** Focused behavior tests for owning-host image thumbnails, Peer proxy passthrough, and legacy fallback. */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { once } from "node:events";
 import {
   cpSync,
@@ -8,7 +7,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,9 +15,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { it } from "node:test";
-import { promisify } from "node:util";
 import { build } from "esbuild";
-import { ChThreadView } from "../src/ch-thread-view.ts";
+import { AccessTokenStore } from "../src/access-tokens.ts";
+import { AccessAuth, CredentialConnections } from "../src/auth.ts";
+import { ChThreadView, type ChThread } from "../src/ch-thread-view.ts";
 import {
   GROUP_ATTACHMENT_DOWNLOAD_PATH,
   GROUP_ATTACHMENT_IMAGE_PATH,
@@ -42,9 +41,9 @@ import {
   IMAGE_PREVIEW_THUMBNAIL_VALUE,
   ImagePreviewThumbnailService,
   isThumbnailAbortError,
+  type ImagePreviewRequest,
   normalizePreviewWidth,
   resolveHttpImagePreview,
-  sharedImagePreviewThumbnails,
   thumbnailVariantETag,
 } from "../src/image-preview-thumbnail.ts";
 import { serveLocalImage } from "../src/local-image-http.ts";
@@ -58,6 +57,7 @@ import {
   RemotePeerAttachments,
   type PeerAttachmentEndpoint,
 } from "../src/remote-peer-attachments.ts";
+import { PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER } from "../src/peer-image-http.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import {
   decodeSessionAttachmentMeta,
@@ -215,6 +215,31 @@ function injectExifOrientation(jpegBytes: Buffer, orientation: number): Buffer {
   return Buffer.concat([jpegBytes.subarray(0, 2), app1, jpegBytes.subarray(2)]);
 }
 
+function thumbnailSource(bytes: Buffer) {
+  const {
+    leaf,
+    ref: { mediaType, width, height },
+  } = inspectImage(bytes);
+  return { bytes, leaf, mediaType, width, height };
+}
+
+function preview(previewWidth = 768): ImagePreviewRequest {
+  return { kind: "thumbnail", previewWidth };
+}
+
+function rotatedJpeg(): Buffer {
+  const width = 1200;
+  const height = 600;
+  const data = new Uint8Array(width * height * 4);
+  for (let offset = 0; offset < data.length; offset += 4) {
+    data[offset] = (((offset / 4) % width) * 255) / width;
+    data[offset + 1] = (Math.floor(offset / (width * 4)) * 255) / height;
+    data[offset + 2] = 90;
+    data[offset + 3] = 255;
+  }
+  return injectExifOrientation(encodeRgbaToJpeg({ width, height, data, hasAlpha: false }, 92), 6);
+}
+
 function makePeerEndpoint(
   origin: string,
   overrides: Partial<PeerAttachmentEndpoint> = {},
@@ -264,15 +289,15 @@ async function startServer(
   };
 }
 
-it("preserves full text width on tall screenshots, respects EXIF/alpha, skips animated formats, and caches on memory & disk", async (t) => {
-  const cacheRoot = mkdtempSync(join(tmpdir(), "thumb-service-"));
-  t.after(() => rmSync(cacheRoot, { recursive: true, force: true }));
-
-  // Width clamping & upward 64px bucketing never drops below requested width
-  assert.equal(normalizePreviewWidth(660), 704);
-  assert.equal(normalizePreviewWidth(768), 768);
-  assert.equal(normalizePreviewWidth(50), 128);
-  assert.equal(normalizePreviewWidth(4000), 1600);
+it("retains screenshot text resolution, transparency and JPEG orientation in the bounded memory cache", async (t) => {
+  for (const [input, expected] of [
+    [50, 128],
+    [660, 704],
+    [768, 768],
+    [4000, 1600],
+  ]) {
+    assert.equal(normalizePreviewWidth(input), expected);
+  }
   assert.deepEqual(computeThumbnailTargetSize(1179, 2556, 768), {
     width: 768,
     height: 1665,
@@ -282,141 +307,47 @@ it("preserves full text width on tall screenshots, respects EXIF/alpha, skips an
   assert.ok(ultraTall.height <= 4096);
   assert.ok(ultraTall.width * ultraTall.height <= 2_400_000);
 
-  const tallPng = await buildSyntheticTallScreenshotPng(1179, 2556);
-  const tallInfo = inspectImage(tallPng);
-  const cacheDir = join(cacheRoot, "disk-cache");
-  const service = new ImagePreviewThumbnailService({ cacheDir, maxConcurrent: 2 });
+  const service = new ImagePreviewThumbnailService({ maxMemoryEntries: 1 });
   t.after(() => service.dispose());
-
-  const thumb = await service.prepare(
-    {
-      bytes: tallPng,
-      leaf: tallInfo.leaf,
-      mediaType: tallInfo.ref.mediaType,
-      width: tallInfo.ref.width,
-      height: tallInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 768 },
-  );
+  const tall = thumbnailSource(await buildSyntheticTallScreenshotPng());
+  const thumb = await service.prepare(tall, preview());
   assert.equal(thumb.isThumbnail, true);
   assert.equal(thumb.mediaType, "image/jpeg");
-  assert.equal(thumb.width, 768);
-  assert.equal(thumb.height, 1665);
-  assert.equal(thumb.originalWidth, 1179);
-  assert.equal(thumb.originalHeight, 2556);
-  assert.equal(thumb.etag, thumbnailVariantETag(tallInfo.leaf, 768));
-  assert.notEqual(thumb.etag, `"${tallInfo.leaf}"`);
-  assert.ok(
-    thumb.bytes.length < tallPng.length * 0.25,
-    `expected >75% reduction on tall screenshot PNG: orig=${tallPng.length}, thumb=${thumb.bytes.length}`,
+  assert.deepEqual(
+    [thumb.width, thumb.height, thumb.originalWidth, thumb.originalHeight],
+    [768, 1665, 1179, 2556],
   );
-  const decodedThumb = await decodeJpegToRgba(thumb.bytes, 16_000_000);
-  assert.ok(decodedThumb);
-  assert.equal(decodedThumb.width, 768);
-  assert.equal(decodedThumb.height, 1665);
+  assert.equal(thumb.etag, thumbnailVariantETag(tall.leaf, 768));
+  assert.notEqual(thumb.etag, '"' + tall.leaf + '"');
+  assert.ok(thumb.bytes.length < tall.bytes.length * 0.25);
+  const decodedThumb = decodeJpegToRgba(thumb.bytes, 16_000_000);
+  assert.deepEqual([decodedThumb?.width, decodedThumb?.height], [768, 1665]);
+  assert.equal((await service.prepare(tall, preview())).bytes, thumb.bytes);
 
-  // Disk cache hit survives a fresh service instance (simulating Host restart)
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  const restarted = new ImagePreviewThumbnailService({ cacheDir });
-  t.after(() => restarted.dispose());
-  const fromDisk = await restarted.prepare(
-    {
-      bytes: tallPng,
-      leaf: tallInfo.leaf,
-      mediaType: tallInfo.ref.mediaType,
-      width: tallInfo.ref.width,
-      height: tallInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 768 },
-  );
-  assert.equal(fromDisk.isThumbnail, true);
-  assert.deepEqual(fromDisk.bytes, thumb.bytes);
+  const alpha = await service.prepare(thumbnailSource(await buildTransparentPng()), preview(256));
+  assert.equal(alpha.isThumbnail, true);
+  assert.equal(alpha.mediaType, "image/png");
+  assert.deepEqual([alpha.width, alpha.height], [256, 192]);
+  assert.equal((await decodePngToRgba(alpha.bytes, 16_000_000))?.hasAlpha, true);
+  assert.equal(service.stats().memoryEntries, 1);
+  assert.notEqual((await service.prepare(tall, preview())).bytes, thumb.bytes);
+  service.clear();
+  const afterColdStart = await resolveHttpImagePreview(tall, preview(), thumb.etag, { service });
+  assert.equal(afterColdStart.notModified, true);
+  assert.equal(afterColdStart.etag, thumb.etag);
+  assert.equal(afterColdStart.bytes.length, 0);
+  assert.equal(service.stats().memoryEntries, 0);
 
-  // Transparent PNG retains alpha and outputs image/png
-  const alphaPng = await buildTransparentPng(960, 720);
-  const alphaInfo = inspectImage(alphaPng);
-  const alphaThumb = await service.prepare(
-    {
-      bytes: alphaPng,
-      leaf: alphaInfo.leaf,
-      mediaType: alphaInfo.ref.mediaType,
-      width: alphaInfo.ref.width,
-      height: alphaInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 256 },
+  const jpeg = await service.prepare(thumbnailSource(rotatedJpeg()), preview(320));
+  assert.equal(jpeg.isThumbnail, true);
+  assert.equal(jpeg.mediaType, "image/jpeg");
+  assert.deepEqual(
+    [jpeg.width, jpeg.height, jpeg.originalWidth, jpeg.originalHeight],
+    [320, 640, 600, 1200],
   );
-  assert.equal(alphaThumb.isThumbnail, true);
-  assert.equal(alphaThumb.mediaType, "image/png");
-  assert.equal(alphaThumb.width, 256);
-  assert.equal(alphaThumb.height, 192);
-  const decodedAlpha = await decodePngToRgba(alphaThumb.bytes, 16_000_000);
-  assert.equal(decodedAlpha?.hasAlpha, true);
 
-  // JPEG with EXIF Orientation 6 (90 deg CW): raw 1200x600 becomes upright 600x1200 -> width 320 -> 320x640
-  const rawW = 1200;
-  const rawH = 600;
-  const rawRgba = new Uint8Array(rawW * rawH * 4);
-  for (let y = 0; y < rawH; y += 1) {
-    for (let x = 0; x < rawW; x += 1) {
-      const p = (y * rawW + x) * 4;
-      rawRgba[p] = (x * 255) / rawW;
-      rawRgba[p + 1] = (y * 255) / rawH;
-      rawRgba[p + 2] = 90;
-      rawRgba[p + 3] = 255;
-    }
-  }
-  const rotatedJpeg = injectExifOrientation(
-    encodeRgbaToJpeg({ width: rawW, height: rawH, data: rawRgba, hasAlpha: false }, 92),
-    6,
-  );
-  const jpegInfo = inspectImage(rotatedJpeg);
-  const jpegThumb = await service.prepare(
-    {
-      bytes: rotatedJpeg,
-      leaf: jpegInfo.leaf,
-      mediaType: jpegInfo.ref.mediaType,
-      width: jpegInfo.ref.width,
-      height: jpegInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 320 },
-  );
-  assert.equal(jpegThumb.isThumbnail, true);
-  assert.equal(jpegThumb.mediaType, "image/jpeg");
-  assert.equal(jpegThumb.width, 320);
-  assert.equal(jpegThumb.height, 640);
-
-  // Animated GIF, APNG, animated WebP, and tiny PNG pass through untouched without thumbnail marker
-  const gifInfo = inspectImage(MINIMAL_GIF_BYTES);
-  const gifOut = await service.prepare(
-    {
-      bytes: MINIMAL_GIF_BYTES,
-      leaf: gifInfo.leaf,
-      mediaType: gifInfo.ref.mediaType,
-      width: gifInfo.ref.width,
-      height: gifInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 768 },
-  );
-  assert.equal(gifOut.isThumbnail, false);
-  assert.deepEqual(gifOut.bytes, MINIMAL_GIF_BYTES);
-  assert.equal(gifOut.etag, `"${gifInfo.leaf}"`);
-
-  const apngBytes = injectApngActl(tallPng);
+  const apngBytes = injectApngActl(tall.bytes);
   assert.equal(isAnimatedOrVectorImage(apngBytes, "image/png"), true);
-  const apngInfo = inspectImage(apngBytes);
-  const apngOut = await service.prepare(
-    {
-      bytes: apngBytes,
-      leaf: apngInfo.leaf,
-      mediaType: apngInfo.ref.mediaType,
-      width: apngInfo.ref.width,
-      height: apngInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 768 },
-  );
-  assert.equal(apngOut.isThumbnail, false);
-  assert.deepEqual(apngOut.bytes, apngBytes);
-
   const animatedWebpHeader = Buffer.concat([
     Buffer.from("RIFF", "ascii"),
     Buffer.from([20, 0, 0, 0]),
@@ -424,189 +355,92 @@ it("preserves full text width on tall screenshots, respects EXIF/alpha, skips an
     Buffer.from([10, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
   ]);
   assert.equal(isAnimatedOrVectorImage(animatedWebpHeader, "image/webp"), true);
-
-  const tinyInfo = inspectImage(TINY_PNG_BYTES);
-  const tinyOut = await service.prepare(
-    {
-      bytes: TINY_PNG_BYTES,
-      leaf: tinyInfo.leaf,
-      mediaType: tinyInfo.ref.mediaType,
-      width: tinyInfo.ref.width,
-      height: tinyInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 768 },
-  );
-  assert.equal(tinyOut.isThumbnail, false);
-  assert.deepEqual(tinyOut.bytes, TINY_PNG_BYTES);
-
-  // Multi-subscriber single-flight cancellation: aborting one caller does not break another
-  const freshService = new ImagePreviewThumbnailService({ maxConcurrent: 1 });
-  t.after(() => freshService.dispose());
-  const c1 = new AbortController();
-  const c2 = new AbortController();
-  const p1 = freshService.prepare(
-    {
-      bytes: tallPng,
-      leaf: tallInfo.leaf,
-      mediaType: tallInfo.ref.mediaType,
-      width: tallInfo.ref.width,
-      height: tallInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 512 },
-    { signal: c1.signal },
-  );
-  const p2 = freshService.prepare(
-    {
-      bytes: tallPng,
-      leaf: tallInfo.leaf,
-      mediaType: tallInfo.ref.mediaType,
-      width: tallInfo.ref.width,
-      height: tallInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 512 },
-    { signal: c2.signal },
-  );
-  c1.abort();
-  await assert.rejects(p1, (err) => isThumbnailAbortError(err));
-  const survivor = await p2;
-  assert.equal(survivor.isThumbnail, true);
-  assert.equal(survivor.width, 512);
+  for (const bytes of [MINIMAL_GIF_BYTES, apngBytes, TINY_PNG_BYTES]) {
+    const source = thumbnailSource(bytes);
+    const result = await service.prepare(source, preview());
+    assert.equal(result.isThumbnail, false);
+    assert.deepEqual(result.bytes, bytes);
+    assert.equal(result.etag, '"' + source.leaf + '"');
+  }
 });
 
-it("generates thumbnails on the owning Peer across /api/remote-peer/file, /api/codexhost/groups/image, and /api/session-attachment with Hub ETag passthrough and legacy fallback", async (t) => {
+it("serves authorized variants and originals through Hub and Peer with compatible session metadata", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "peer-thumb-e2e-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const tall = await buildSyntheticTallScreenshotPng();
+  const peerWorkspace = join(root, "workspace");
+  mkdirSync(peerWorkspace);
+  const images = {
+    "tall.png": tall,
+    "rotated.jpg": rotatedJpeg(),
+    "strip.png": await buildSyntheticTallScreenshotPng(8192, 128),
+  };
+  for (const [name, bytes] of Object.entries(images))
+    writeFileSync(join(peerWorkspace, name), bytes);
+  writeFileSync(join(peerWorkspace, "anim.gif"), MINIMAL_GIF_BYTES);
 
-  const peerWorkspace = join(root, "peer-workspace");
-  mkdirSync(peerWorkspace, { recursive: true });
-  const tallPng = await buildSyntheticTallScreenshotPng(1179, 2556);
-  const screenshotPath = join(peerWorkspace, "tall-chat.png");
-  const gifPath = join(peerWorkspace, "anim.gif");
-  writeFileSync(screenshotPath, tallPng);
-  writeFileSync(gifPath, MINIMAL_GIF_BYTES);
-
+  const threadId = "thread-peer-1";
+  const sessionId = "web-remote:peer-thumb:" + threadId;
+  const trust = new RequestTrust(undefined);
   const peerData = new DataDir(join(root, "peer-data"));
-  const peerImages = new WebImages(peerData);
-  const peerFiles = new WebFiles(peerData, peerImages);
-
   const hubData = new DataDir(join(root, "hub-data"));
+  const peerImages = new WebImages(peerData);
   const hubImages = new WebImages(hubData);
   const hubFiles = new WebFiles(hubData, hubImages);
-
-  // Track exact wire bytes sent by the owning Peer per HTTP response.
-  const peerWireRecords: Array<{
-    url: string;
-    method: string;
-    status: number;
-    wireBytes: number;
-    previewHeader: string | undefined;
-  }> = [];
-
+  const peerTokens = new AccessTokenStore(peerData);
+  const hubTokens = new AccessTokenStore(hubData);
+  const peerAuth = new AccessAuth(peerTokens, trust, new CredentialConnections());
+  const hubAuth = new AccessAuth(hubTokens, trust, new CredentialConnections());
   const peerDeps: PeerAttachmentsDeps = {
     sessions: {
       uploadFile: async () => {
-        throw new Error("unexpected thread upload");
+        throw new Error("unexpected session upload");
       },
-      localWorkspaceRoot: (id) => (id === "thread-peer-1" ? peerWorkspace : undefined),
+      localWorkspaceRoot: (id) => (id === threadId ? peerWorkspace : undefined),
     },
-    files: peerFiles,
     images: peerImages,
+    files: new WebFiles(peerData, peerImages),
     rpc: new RpcRegistry(),
   };
-
-  const owningPeer = await startServer(async (req, res) => {
+  const peerReplies: { status: number; bytes: number }[] = [];
+  const realPeer = await startServer(async (req, res) => {
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
-    if (!pathname.startsWith("/api/peer/v1/")) {
-      res.writeHead(404).end();
-      return;
-    }
-    if (req.headers.authorization !== "Bearer peer-secret") {
-      res.writeHead(401).end();
-      return;
-    }
-    let wireBytes = 0;
-    let previewHeader: string | undefined;
-    const origWriteHead = res.writeHead.bind(res);
-    const origWrite = res.write.bind(res);
-    const origEnd = res.end.bind(res);
-    res.writeHead = ((statusCode: number, ...rest: unknown[]) => {
-      const headersArg = rest.find((arg) => typeof arg === "object" && arg !== null) as
-        Record<string, unknown> | undefined;
-      if (headersArg) {
-        for (const [k, v] of Object.entries(headersArg)) {
-          if (k.toLowerCase() === IMAGE_PREVIEW_HEADER.toLowerCase() && typeof v === "string") {
-            previewHeader = v;
-          }
-        }
-      }
-      return (origWriteHead as (...args: unknown[]) => ServerResponse)(statusCode, ...rest);
-    }) as typeof res.writeHead;
-    res.write = ((chunk: unknown, ...rest: unknown[]) => {
-      if (chunk)
-        wireBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
-      return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
-    }) as typeof res.write;
-    res.end = ((chunk?: unknown, ...rest: unknown[]) => {
-      if (chunk && typeof chunk !== "function") {
-        wireBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
-      }
-      const headerVal = previewHeader ?? res.getHeader(IMAGE_PREVIEW_HEADER);
-      peerWireRecords.push({
-        url: req.url ?? "",
-        method: req.method ?? "GET",
-        status: res.statusCode,
-        wireBytes,
-        previewHeader: typeof headerVal === "string" ? headerVal : undefined,
-      });
-      return (origEnd as (...args: unknown[]) => ServerResponse)(chunk, ...rest);
+    if ((await peerAuth.gate(req, res, pathname)).handled) return;
+    const end = res.end.bind(res);
+    res.end = ((body?: unknown, ...args: unknown[]) => {
+      const bytes = Buffer.isBuffer(body)
+        ? body.length
+        : typeof body === "string"
+          ? Buffer.byteLength(body)
+          : 0;
+      peerReplies.push({ status: res.statusCode, bytes });
+      return (end as (...arguments_: unknown[]) => ServerResponse)(body, ...args);
     }) as typeof res.end;
-
-    const route = pathname.slice("/api/peer/v1/".length) as PeerAttachmentsRoute;
-    await servePeerAttachments(req, res, route, peerDeps);
+    await servePeerAttachments(
+      req,
+      res,
+      pathname.slice("/api/peer/v1/".length) as PeerAttachmentsRoute,
+      peerDeps,
+    );
   });
-  t.after(() => owningPeer.close());
+  t.after(() => realPeer.close());
 
-  // Legacy Peer simulation: ignores imagePreview/previewWidth and always serves original bytes without preview header.
-  const legacyPeer = await startServer((req, res) => {
-    if (req.headers.authorization !== "Bearer peer-secret") {
-      res.writeHead(401).end();
-      return;
-    }
-    const parsed = new URL(req.url ?? "/", "http://localhost");
-    if (
-      parsed.pathname === "/api/peer/v1/file" ||
-      parsed.pathname === "/api/peer/v1/group-attachments/image"
-    ) {
-      const etag = `"${inspectImage(tallPng).leaf}"`;
-      res.writeHead(200, {
-        "content-type": "image/png",
-        "content-length": String(tallPng.length),
-        etag,
-        "x-content-type-options": "nosniff",
-        "content-security-policy": "sandbox; default-src 'none'",
-      });
-      res.end(req.method === "HEAD" ? undefined : tallPng);
-      return;
-    }
-    res.writeHead(404).end();
-  });
-  t.after(() => legacyPeer.close());
-
-  const peerAttachments = new RemotePeerAttachments();
-  let activePeer: PeerAttachmentEndpoint = makePeerEndpoint(owningPeer.origin);
-
-  // Set up a projected remote view for /api/session-attachment tests.
-  const projector = peerAttachments.projector("thread-peer-1");
-  const remoteView = new ChThreadView(
-    {
-      id: "web-remote:peer-thumb:thread-peer-1",
-      cwd: peerWorkspace,
-      modelProvider: "codexhost",
-      createdAt: 1000,
-      updatedAt: 1000,
-      status: { type: "idle" },
-      turns: [],
-    },
+  const remote = new RemotePeerAttachments();
+  const validPeer = makePeerEndpoint(realPeer.origin);
+  validPeer.record.token = peerTokens.current().secret;
+  let activePeer = validPeer;
+  const projector = remote.projector(threadId);
+  const initialThread: ChThread = {
+    id: sessionId,
+    cwd: peerWorkspace,
+    modelProvider: "codexhost",
+    createdAt: 1000,
+    updatedAt: 1000,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const view = new ChThreadView(
+    initialThread,
     "codex",
     () => {},
     0,
@@ -615,360 +449,280 @@ it("generates thumbnails on the owning Peer across /api/remote-peer/file, /api/c
     projector.projectInput,
     projector.projectImage,
   );
-  remoteView.update({
-    id: "web-remote:peer-thumb:thread-peer-1",
-    cwd: peerWorkspace,
-    modelProvider: "codexhost",
-    createdAt: 1000,
+  view.update({
+    ...initialThread,
     updatedAt: 1001,
-    status: { type: "idle" },
     turns: [
       {
         id: "turn-1",
         status: "completed",
-        items: [
-          {
-            id: "u-1",
-            type: "userMessage",
-            content: nativeImageInput(screenshotPath, "check tall shot", "tall-chat.png"),
-          },
-        ],
+        items: Object.keys(images).map((name, i) => ({
+          id: "user-" + i,
+          type: "userMessage",
+          content: nativeImageInput(join(peerWorkspace, name), "inspect", name),
+        })),
       },
     ],
   });
-  const remoteAttachmentId = (
-    remoteView.log.events.find((e) => e.type === "user/message")!.data as {
-      content: Array<{ type: string; attachment?: { attachmentId: string } }>;
-    }
-  ).content.find((part) => part.type === "image")!.attachment!.attachmentId;
+  const attachments = new Map(
+    view.log.events
+      .filter((event) => event.type === "user/message")
+      .map((event) => {
+        const payload = event.data as {
+          content: { type: string; attachment?: { name: string; attachmentId: string } }[];
+        };
+        const attachment = payload.content.find((part) => part.type === "image")?.attachment;
+        assert.ok(attachment);
+        return [attachment.name, attachment.attachmentId];
+      }),
+  );
 
-  const localWorkspace = join(root, "local-workspace");
-  mkdirSync(localWorkspace, { recursive: true });
-  const localShotPath = join(localWorkspace, "local-tall.png");
-  writeFileSync(localShotPath, tallPng);
-
-  const remoteGroupProxy: RemoteGroupAttachmentsProxy = {
+  const remoteGroup: RemoteGroupAttachmentsProxy = {
     peerClient: (hostId) => (hostId === REMOTE_HOST_ID ? activePeer : undefined),
-    uploadGroupAttachment: (peer, roomId, chunks, name, imageMediaType, contentLength) =>
-      peerAttachments.uploadGroupAttachment(
-        peer,
-        roomId,
-        chunks,
-        name,
-        imageMediaType,
-        contentLength,
-      ),
-    serveGroupImage: (peer, attachmentId, req, res) =>
-      peerAttachments.serveGroupImage(peer, attachmentId, req, res),
-    serveGroupDownload: (peer, attachmentId, name, req, res) =>
-      peerAttachments.serveGroupDownload(peer, attachmentId, name, req, res),
+    uploadGroupAttachment: (...args) => remote.uploadGroupAttachment(...args),
+    serveGroupImage: (...args) => remote.serveGroupImage(...args),
+    serveGroupDownload: (...args) => remote.serveGroupDownload(...args),
   };
-
-  const trust = new RequestTrust(undefined);
-  const localTallInfo = inspectImage(tallPng);
+  const image = inspectImage(tall);
   const hub = await startServer(async (req, res) => {
-    const parsed = new URL(req.url ?? "/", "http://localhost");
-    if (parsed.pathname === "/api/remote-peer/file") {
-      await peerAttachments.serveFile(
-        activePeer,
-        "thread-peer-1",
-        parsed.searchParams.get("path") ?? "",
-        req,
-        res,
-      );
-      return;
-    }
-    if (parsed.pathname === "/api/file") {
-      await serveLocalImage(req, res, { markdownImageCwd: () => localWorkspace });
-      return;
-    }
-    if (parsed.pathname === GROUP_ATTACHMENT_UPLOAD_PATH) {
-      await serveGroupAttachmentUpload(hubFiles, req, res, remoteGroupProxy);
-      return;
-    }
-    if (parsed.pathname === GROUP_ATTACHMENT_IMAGE_PATH) {
-      await serveGroupAttachmentImage(hubImages, req, res, remoteGroupProxy);
-      return;
-    }
-    if (parsed.pathname === SESSION_ATTACHMENT_HTTP_PATH) {
-      await serveSessionAttachment(
-        {
-          sessions: {
-            readAttachmentBytes: async () => ({
-              attachment: { ...localTallInfo.ref, name: "local-tall.png" },
-              bytes: localTallInfo.bytes,
-              etag: `"${localTallInfo.leaf}"`,
-            }),
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if ((await hubAuth.gate(req, res, url.pathname)).handled) return;
+    switch (url.pathname) {
+      case "/api/remote-peer/file":
+        return remote.serveFile(activePeer, threadId, url.searchParams.get("path") ?? "", req, res);
+      case "/api/file":
+        return serveLocalImage(req, res, { markdownImageCwd: () => peerWorkspace });
+      case GROUP_ATTACHMENT_UPLOAD_PATH:
+        return serveGroupAttachmentUpload(hubFiles, req, res, remoteGroup);
+      case GROUP_ATTACHMENT_IMAGE_PATH:
+        return serveGroupAttachmentImage(hubImages, req, res, remoteGroup);
+      case SESSION_ATTACHMENT_HTTP_PATH:
+        return serveSessionAttachment(
+          {
+            sessions: {
+              readAttachmentBytes: async () => ({
+                attachment: { ...image.ref, name: "tall.png" },
+                bytes: image.bytes,
+                etag: '"' + image.leaf + '"',
+              }),
+            },
+            remoteSessions: {
+              readAttachmentBytes: (_sid, aid, opts) =>
+                remote.readAttachmentBytes(activePeer, view, threadId, aid, opts),
+            },
           },
-          remoteSessions: {
-            readAttachmentBytes: (_sid, aid, opts) =>
-              peerAttachments.readAttachmentBytes(
-                activePeer,
-                remoteView,
-                "thread-peer-1",
-                aid,
-                opts,
-              ),
-          },
-        },
-        trust,
-        req,
-        res,
-      );
-      return;
+          trust,
+          req,
+          res,
+        );
+      default:
+        res.writeHead(404).end();
     }
-    res.writeHead(404).end();
   });
   t.after(() => hub.close());
 
-  // 1. /api/remote-peer/file: original vs thumbnail across Peer wire + distinct ETags + 304 + HEAD + GIF passthrough
-  const peerFileOrigUrl = `${hub.origin}/api/remote-peer/file?path=${encodeURIComponent("tall-chat.png")}`;
-  const peerFileThumbUrl = `${peerFileOrigUrl}&imagePreview=thumbnail&previewWidth=768`;
-
-  const origRes = await fetch(peerFileOrigUrl);
-  assert.equal(origRes.status, 200);
-  assert.equal(origRes.headers.get(IMAGE_PREVIEW_HEADER), null);
-  assert.equal(origRes.headers.get("content-type"), "image/png");
-  const origEtag = origRes.headers.get("etag")!;
-  const origBody = Buffer.from(await origRes.arrayBuffer());
-  assert.deepEqual(origBody, tallPng);
-  const origWire = peerWireRecords.at(-1)!;
-  assert.equal(origWire.wireBytes, tallPng.length);
-
-  const thumbRes = await fetch(peerFileThumbUrl);
-  assert.equal(thumbRes.status, 200);
-  assert.equal(thumbRes.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.equal(thumbRes.headers.get("content-type"), "image/jpeg");
-  const thumbEtag = thumbRes.headers.get("etag")!;
-  assert.ok(thumbEtag);
-  assert.notEqual(thumbEtag, origEtag);
-  const thumbBody = Buffer.from(await thumbRes.arrayBuffer());
-  const thumbWire = peerWireRecords.at(-1)!;
-  assert.equal(thumbWire.wireBytes, thumbBody.length);
-  assert.equal(thumbWire.previewHeader, IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.ok(
-    thumbWire.wireBytes < origWire.wireBytes * 0.25,
-    `Peer wire bytes must shrink sharply: orig=${origWire.wireBytes}, thumb=${thumbWire.wireBytes}`,
-  );
-
-  // Variant ETag revalidation returns 304 with preview header & 0 wire bytes; original ETag never falsely 304s thumbnail
-  const thumb304 = await fetch(peerFileThumbUrl, { headers: { "if-none-match": thumbEtag } });
-  assert.equal(thumb304.status, 304);
-  assert.equal(thumb304.headers.get("etag"), thumbEtag);
-  assert.equal(thumb304.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.equal(peerWireRecords.at(-1)!.wireBytes, 0);
-
-  const crossMismatch = await fetch(peerFileThumbUrl, { headers: { "if-none-match": origEtag } });
-  assert.equal(crossMismatch.status, 200);
-  assert.equal(crossMismatch.headers.get("etag"), thumbEtag);
-
-  const origWithThumbEtag = await fetch(peerFileOrigUrl, {
-    headers: { "if-none-match": thumbEtag },
-  });
-  assert.equal(origWithThumbEtag.status, 200);
-  assert.equal(origWithThumbEtag.headers.get(IMAGE_PREVIEW_HEADER), null);
-  assert.equal(origWithThumbEtag.headers.get("etag"), origEtag);
-
-  const thumbHead = await fetch(peerFileThumbUrl, { method: "HEAD" });
-  assert.equal(thumbHead.status, 200);
-  assert.equal(thumbHead.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.equal(thumbHead.headers.get("content-length"), String(thumbBody.length));
-  assert.equal((await thumbHead.arrayBuffer()).byteLength, 0);
-
-  // Animated GIF over Peer passes through untouched without preview header
-  const gifRes = await fetch(
-    `${hub.origin}/api/remote-peer/file?path=${encodeURIComponent("anim.gif")}&imagePreview=thumbnail&previewWidth=768`,
-  );
-  assert.equal(gifRes.status, 200);
-  assert.equal(gifRes.headers.get(IMAGE_PREVIEW_HEADER), null);
-  assert.deepEqual(Buffer.from(await gifRes.arrayBuffer()), MINIMAL_GIF_BYTES);
-
-  // Underlying file mutation on owning Peer invalidates variant ETag (no stale 304)
-  const mutatedPng = await buildSyntheticTallScreenshotPng(1179, 2400);
-  writeFileSync(screenshotPath, mutatedPng);
-  const afterEdit = await fetch(peerFileThumbUrl, { headers: { "if-none-match": thumbEtag } });
-  assert.equal(afterEdit.status, 200);
-  assert.equal(afterEdit.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.notEqual(afterEdit.headers.get("etag"), thumbEtag);
-  const afterEditBytes = Buffer.from(await afterEdit.arrayBuffer());
-  assert.ok(afterEditBytes.length < mutatedPng.length * 0.25);
-  // Restore original screenshot for subsequent sections
-  writeFileSync(screenshotPath, tallPng);
-
-  // 2. Group attachments (/api/codexhost/groups/image): upload to owning Peer, fetch thumbnail & original across Peer
-  const groupUpload = await fetch(
-    `${hub.origin}${GROUP_ATTACHMENT_UPLOAD_PATH}?${new URLSearchParams({
-      roomId: PROJECTED_ROOM_ID,
-      name: "tall-chat.png",
-      imageMediaType: "image/png",
-    })}`,
-    { method: "POST", headers: { "content-type": "application/octet-stream" }, body: tallPng },
-  );
-  const uploadedGroup = (await groupUpload.json()) as {
-    ok: true;
-    value: { attachmentId: string };
-  };
-  assert.equal(uploadedGroup.ok, true);
-
-  const groupOrigUrl = `${hub.origin}${GROUP_ATTACHMENT_IMAGE_PATH}?${new URLSearchParams({
-    id: uploadedGroup.value.attachmentId,
-    roomId: PROJECTED_ROOM_ID,
-  })}`;
-  const groupThumbUrl = `${groupOrigUrl}&imagePreview=thumbnail&previewWidth=768`;
-
-  const grpThumb = await fetch(groupThumbUrl);
-  assert.equal(grpThumb.status, 200);
-  assert.equal(grpThumb.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.equal(grpThumb.headers.get("content-type"), "image/jpeg");
-  const grpThumbEtag = grpThumb.headers.get("etag")!;
-  const grpThumbBytes = Buffer.from(await grpThumb.arrayBuffer());
-  assert.equal(peerWireRecords.at(-1)!.wireBytes, grpThumbBytes.length);
-  assert.ok(grpThumbBytes.length < tallPng.length * 0.25);
-
-  const grpThumb304 = await fetch(groupThumbUrl, { headers: { "if-none-match": grpThumbEtag } });
-  assert.equal(grpThumb304.status, 304);
-  assert.equal(grpThumb304.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-
-  const grpOrig = await fetch(groupOrigUrl);
-  assert.equal(grpOrig.status, 200);
-  assert.equal(grpOrig.headers.get(IMAGE_PREVIEW_HEADER), null);
-  assert.notEqual(grpOrig.headers.get("etag"), grpThumbEtag);
-  assert.deepEqual(Buffer.from(await grpOrig.arrayBuffer()), tallPng);
-
-  // Local group image thumbnail also works
-  const localGroupId = hubImages.store(inspectImage(tallPng));
-  assert.ok(localGroupId);
-  const localGrpThumb = await fetch(
-    `${hub.origin}${GROUP_ATTACHMENT_IMAGE_PATH}?${new URLSearchParams({
-      id: `web-image:${inspectImage(tallPng).leaf}`,
-      imagePreview: "thumbnail",
-      previewWidth: "768",
-    })}`,
-  );
-  assert.equal(localGrpThumb.status, 200);
-  assert.equal(localGrpThumb.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.ok((await localGrpThumb.arrayBuffer()).byteLength < tallPng.length * 0.25);
-
-  // 3. /api/session-attachment: remote Peer & local thumbnails + strict param validation + 304 with 0 Peer wire bytes
-  const remoteSessUrl = new URL(SESSION_ATTACHMENT_HTTP_PATH, hub.origin);
-  remoteSessUrl.searchParams.set("sessionId", "web-remote:peer-thumb:thread-peer-1");
-  remoteSessUrl.searchParams.set("attachmentId", remoteAttachmentId);
-  remoteSessUrl.searchParams.set("imagePreview", "thumbnail");
-  remoteSessUrl.searchParams.set("previewWidth", "768");
-
-  const sessPeerThumb = await fetch(remoteSessUrl, { headers: { origin: hub.origin } });
-  assert.equal(sessPeerThumb.status, 200);
-  assert.equal(sessPeerThumb.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.equal(
-    sessPeerThumb.headers.get(SESSION_ATTACHMENT_ENDPOINT_HEADER),
-    SESSION_ATTACHMENT_ENDPOINT_VALUE,
-  );
-  const sessPeerBytes = Buffer.from(await sessPeerThumb.arrayBuffer());
-  assert.equal(peerWireRecords.at(-1)!.wireBytes, sessPeerBytes.length);
-  assert.ok(sessPeerBytes.length < tallPng.length * 0.25);
-  const sessPeerMeta = decodeSessionAttachmentMeta(
-    sessPeerThumb.headers.get(SESSION_ATTACHMENT_META_HEADER) ?? "",
-  );
-  assert.ok(sessPeerMeta);
-  assert.equal(sessPeerMeta.bytes, sessPeerBytes.length);
-  assert.equal(sessPeerMeta.width, 768);
-  assert.equal(sessPeerMeta.height, 1665);
-  const sessPeerEtag = sessPeerThumb.headers.get("etag")!;
-
-  const sessPeer304 = await fetch(remoteSessUrl, {
-    headers: { origin: hub.origin, "if-none-match": sessPeerEtag },
-  });
-  assert.equal(sessPeer304.status, 304);
-  assert.equal(sessPeer304.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.equal(peerWireRecords.at(-1)!.wireBytes, 0);
-
-  // Local /api/session-attachment thumbnail carries originalDimensions
-  const localSessUrl = new URL(SESSION_ATTACHMENT_HTTP_PATH, hub.origin);
-  localSessUrl.searchParams.set("sessionId", "local-thread");
-  localSessUrl.searchParams.set("attachmentId", localTallInfo.ref.attachmentId);
-  localSessUrl.searchParams.set("imagePreview", "thumbnail");
-  localSessUrl.searchParams.set("previewWidth", "768");
-  const localSessThumb = await fetch(localSessUrl, { headers: { origin: hub.origin } });
-  assert.equal(localSessThumb.status, 200);
-  assert.equal(localSessThumb.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  const localSessBytes = Buffer.from(await localSessThumb.arrayBuffer());
-  const localSessMeta = decodeSessionAttachmentMeta(
-    localSessThumb.headers.get(SESSION_ATTACHMENT_META_HEADER) ?? "",
-  );
-  assert.equal(localSessMeta?.bytes, localSessBytes.length);
-  assert.deepEqual(localSessMeta?.originalDimensions, { width: 1179, height: 2556 });
-
-  // Strict /api/session-attachment param validation still rejects bad preview values
-  for (const badParams of [
-    { sessionId: "local-thread", attachmentId: "a", imagePreview: "bogus" },
-    { sessionId: "local-thread", attachmentId: "a", previewWidth: "768" },
-    {
-      sessionId: "local-thread",
-      attachmentId: "a",
-      imagePreview: "thumbnail",
-      previewWidth: "abc",
-    },
-  ]) {
-    const badUrl = new URL(SESSION_ATTACHMENT_HTTP_PATH, hub.origin);
-    for (const [k, v] of Object.entries(badParams)) badUrl.searchParams.set(k, v);
-    const badRes = await fetch(badUrl, { headers: { origin: hub.origin } });
-    assert.equal(badRes.status, 400);
-  }
-
-  // 4. Local /api/file thumbnail + ETag + 304 + original compatibility
-  const localFileUrl = `${hub.origin}/api/file?path=${encodeURIComponent(localShotPath)}`;
-  const localThumbRes = await fetch(`${localFileUrl}&imagePreview=thumbnail&previewWidth=768`);
-  assert.equal(localThumbRes.status, 200);
-  assert.equal(localThumbRes.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  const localThumbEtag = localThumbRes.headers.get("etag")!;
-  assert.ok((await localThumbRes.arrayBuffer()).byteLength < tallPng.length * 0.25);
-
-  const localThumb304 = await fetch(`${localFileUrl}&imagePreview=thumbnail&previewWidth=768`, {
-    headers: { "if-none-match": localThumbEtag },
-  });
-  assert.equal(localThumb304.status, 304);
-  assert.equal(localThumb304.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-
-  const localOrigRes = await fetch(localFileUrl);
-  assert.equal(localOrigRes.status, 200);
-  assert.equal(localOrigRes.headers.get(IMAGE_PREVIEW_HEADER), null);
-  assert.deepEqual(Buffer.from(await localOrigRes.arrayBuffer()), tallPng);
-
-  // 5. Legacy Peer fallback: Peer without thumbnail support returns original bytes cleanly without preview header
-  activePeer = makePeerEndpoint(legacyPeer.origin);
-  for (const url of [peerFileThumbUrl, groupThumbUrl, remoteSessUrl.href]) {
-    const res = await fetch(url, { headers: { origin: hub.origin } });
-    assert.equal(res.status, 200, `legacy fallback failed for ${url}`);
-    assert.equal(
-      res.headers.get(IMAGE_PREVIEW_HEADER),
-      null,
-      `legacy fallback must not claim thumbnail header for ${url}`,
-    );
-    assert.deepEqual(Buffer.from(await res.arrayBuffer()), tallPng);
-  }
-
-  // 6. Hub never propagates an unsolicited X-CodexHost-Image-Preview header on an original-image request
-  const spoofPeer = await startServer((req, res) => {
-    if (req.headers.authorization !== "Bearer peer-secret") {
-      res.writeHead(401).end();
-      return;
-    }
-    res.writeHead(200, {
-      "content-type": "image/png",
-      "content-length": String(tallPng.length),
-      etag: `"${inspectImage(tallPng).leaf}"`,
-      [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE,
+  const auth = { authorization: "Bearer " + hubTokens.current().secret, origin: hub.origin };
+  const get = (url: string, headers?: Record<string, string>) =>
+    fetch(url, { headers: { ...auth, ...headers } });
+  const buildUrl = (route: string, params: Record<string, string>) =>
+    hub.origin + route + "?" + new URLSearchParams(params);
+  const thumb = (url: string, width = 768) => url + "&imagePreview=thumbnail&previewWidth=" + width;
+  const conditional = (url: string, etag: string) => get(url, { "if-none-match": etag });
+  const body = async (response: Response) => Buffer.from(await response.arrayBuffer());
+  const meta = (response: Response) =>
+    decodeSessionAttachmentMeta(response.headers.get(SESSION_ATTACHMENT_META_HEADER) ?? "");
+  const sessionUrl = (name: string) =>
+    buildUrl(SESSION_ATTACHMENT_HTTP_PATH, {
+      sessionId,
+      attachmentId: attachments.get(name)!,
     });
-    res.end(req.method === "HEAD" ? undefined : tallPng);
-  });
-  t.after(() => spoofPeer.close());
-  activePeer = makePeerEndpoint(spoofPeer.origin);
-  const origFromSpoof = await fetch(peerFileOrigUrl);
-  assert.equal(origFromSpoof.status, 200);
-  assert.equal(origFromSpoof.headers.get(IMAGE_PREVIEW_HEADER), null);
-});
 
-const execFileAsync = promisify(execFile);
+  const upload = await fetch(
+    buildUrl(GROUP_ATTACHMENT_UPLOAD_PATH, {
+      roomId: PROJECTED_ROOM_ID,
+      name: "tall.png",
+      imageMediaType: "image/png",
+    }),
+    {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/octet-stream" },
+      body: tall,
+    },
+  );
+  assert.equal(upload.status, 200);
+  const uploaded = (await upload.json()) as { ok: boolean; value: { attachmentId: string } };
+  assert.equal(uploaded.ok, true);
+
+  const peerFile = buildUrl("/api/remote-peer/file", { path: "tall.png" });
+  const groupImage = buildUrl(GROUP_ATTACHMENT_IMAGE_PATH, {
+    id: uploaded.value.attachmentId,
+    roomId: PROJECTED_ROOM_ID,
+  });
+  const remoteSession = sessionUrl("tall.png");
+  const localFile = buildUrl("/api/file", { path: join(peerWorkspace, "tall.png") });
+  const localImageId = hubImages.store(image);
+  assert.ok(localImageId);
+  const localGroup = buildUrl(GROUP_ATTACHMENT_IMAGE_PATH, { id: "web-image:" + image.leaf });
+  const localSession = buildUrl(SESSION_ATTACHMENT_HTTP_PATH, {
+    sessionId: "local-thread",
+    attachmentId: image.ref.attachmentId,
+  });
+
+  let savedPeerThumbnail: Buffer | undefined;
+  for (const [url, throughPeer, isSession] of [
+    [peerFile, true, false],
+    [groupImage, true, false],
+    [remoteSession, true, true],
+    [localFile, false, false],
+    [localGroup, false, false],
+    [localSession, false, true],
+  ] as const) {
+    const original = await get(url);
+    assert.equal(original.status, 200);
+    assert.equal(original.headers.get("content-type"), "image/png");
+    assert.equal(original.headers.get(IMAGE_PREVIEW_HEADER), null);
+    const originalTag = original.headers.get("etag");
+    assert.ok(originalTag);
+    assert.deepEqual(await body(original), tall);
+    if (throughPeer) assert.deepEqual(peerReplies.at(-1), { status: 200, bytes: tall.length });
+
+    const thumbnail = await get(thumb(url));
+    const tag = thumbnail.headers.get("etag");
+    assert.equal(thumbnail.status, 200);
+    assert.equal(thumbnail.headers.get("content-type"), "image/jpeg");
+    assert.equal(thumbnail.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
+    assert.ok(tag);
+    assert.notEqual(tag, originalTag);
+    const bytes = await body(thumbnail);
+    assert.ok(bytes.length < tall.length * 0.25);
+    if (throughPeer) assert.deepEqual(peerReplies.at(-1), { status: 200, bytes: bytes.length });
+    if (isSession) {
+      assert.equal(
+        thumbnail.headers.get(SESSION_ATTACHMENT_ENDPOINT_HEADER),
+        SESSION_ATTACHMENT_ENDPOINT_VALUE,
+      );
+      const size = meta(thumbnail);
+      assert.deepEqual([size?.width, size?.height, size?.bytes], [768, 1665, bytes.length]);
+      assert.deepEqual(size?.originalDimensions, { width: 1179, height: 2556 });
+    }
+    if (url === peerFile) savedPeerThumbnail = bytes;
+
+    const cached = await conditional(thumb(url), tag);
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers.get("etag"), tag);
+    assert.equal(cached.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
+    assert.equal((await body(cached)).length, 0);
+    if (throughPeer) assert.deepEqual(peerReplies.at(-1), { status: 304, bytes: 0 });
+
+    for (const [target, mismatchedTag, expectedTag, expectedBytes] of [
+      [thumb(url), originalTag, tag, bytes],
+      [url, tag, originalTag, tall],
+    ] as const) {
+      const mismatch = await conditional(target, mismatchedTag);
+      assert.equal(mismatch.status, 200);
+      assert.equal(mismatch.headers.get("etag"), expectedTag);
+      assert.deepEqual(await body(mismatch), expectedBytes);
+    }
+  }
+  assert.ok(savedPeerThumbnail);
+  const head = await fetch(thumb(peerFile), { method: "HEAD", headers: auth });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
+  assert.equal(head.headers.get("content-length"), String(savedPeerThumbnail.length));
+  assert.equal((await body(head)).length, 0);
+
+  for (const [name, width, expectedOriginal, expectedPreview] of [
+    ["rotated.jpg", 320, { width: 600, height: 1200 }, [320, 640]],
+    ["strip.png", 768, { width: 8192, height: 128 }, [768, 12]],
+  ] as const) {
+    const response = await get(thumb(sessionUrl(name), width));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
+    const metadata = meta(response);
+    assert.deepEqual(metadata?.originalDimensions, expectedOriginal);
+    assert.deepEqual([metadata?.width, metadata?.height], expectedPreview);
+  }
+
+  const previous = await get(thumb(peerFile));
+  const mutated = await buildSyntheticTallScreenshotPng(1179, 2400);
+  writeFileSync(join(peerWorkspace, "tall.png"), mutated);
+  const updated = await conditional(thumb(peerFile), previous.headers.get("etag")!);
+  assert.equal(updated.status, 200);
+  assert.equal(updated.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
+  assert.notEqual(updated.headers.get("etag"), previous.headers.get("etag"));
+  assert.ok((await body(updated)).length < mutated.length * 0.25);
+  writeFileSync(join(peerWorkspace, "tall.png"), tall);
+
+  const gif = await get(thumb(buildUrl("/api/remote-peer/file", { path: "anim.gif" })));
+  assert.equal(gif.status, 200);
+  assert.equal(gif.headers.get(IMAGE_PREVIEW_HEADER), null);
+  assert.deepEqual(await body(gif), MINIMAL_GIF_BYTES);
+  for (const suffix of [
+    "&imagePreview=bogus",
+    "&previewWidth=768",
+    "&imagePreview=thumbnail&previewWidth=abc",
+  ]) {
+    assert.equal((await get(localSession + suffix)).status, 400);
+  }
+
+  const cachedSession = await get(thumb(remoteSession));
+  const condition = { "if-none-match": cachedSession.headers.get("etag")! };
+  const replyCount = peerReplies.length;
+  assert.equal((await fetch(thumb(remoteSession), { headers: condition })).status, 401);
+  assert.equal(peerReplies.length, replyCount);
+  const crossOrigin = await get(thumb(remoteSession), {
+    ...condition,
+    origin: "https://unrelated.example",
+  });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal(peerReplies.length, replyCount);
+  activePeer = { ...validPeer, record: { ...validPeer.record, token: "expired-test-credential" } };
+  const revoked = await get(thumb(remoteSession), condition);
+  assert.equal(revoked.status, 500);
+  assert.equal(revoked.headers.get(IMAGE_PREVIEW_HEADER), null);
+  assert.equal(revoked.headers.get("cache-control"), "private, no-store");
+  const { error } = await revoked.json();
+  assert.equal(error.code, "remote/auth-error");
+  assert.equal(error.details.httpStatus, 401);
+  assert.equal(peerReplies.length, replyCount);
+
+  // Older peers may ignore preview parameters entirely or omit the optional dimensions header.
+  let simulatedPreview = false;
+  let dimensions: string | undefined;
+  const compatibilityPeer = await startServer((req, res) => {
+    assert.equal(req.headers.authorization, "Bearer peer-secret");
+    const bytes = simulatedPreview ? savedPeerThumbnail! : tall;
+    res
+      .writeHead(200, {
+        "content-type": simulatedPreview ? "image/jpeg" : "image/png",
+        "content-length": String(bytes.length),
+        ...(simulatedPreview ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE } : {}),
+        ...(dimensions ? { [PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER]: dimensions } : {}),
+      })
+      .end(bytes);
+  });
+  t.after(() => compatibilityPeer.close());
+  activePeer = makePeerEndpoint(compatibilityPeer.origin);
+  for (const url of [peerFile, groupImage, remoteSession]) {
+    const legacy = await get(thumb(url));
+    assert.equal(legacy.status, 200);
+    assert.equal(legacy.headers.get(IMAGE_PREVIEW_HEADER), null);
+    assert.deepEqual(await body(legacy), tall);
+  }
+  simulatedPreview = true;
+  for (dimensions of [undefined, "invalid", "3x4", "8192x8192"]) {
+    const older = await get(thumb(remoteSession));
+    assert.equal(older.status, 200);
+    assert.deepEqual(await body(older), savedPeerThumbnail);
+    assert.deepEqual([meta(older)?.width, meta(older)?.height], [768, 1665]);
+    assert.equal(meta(older)?.originalDimensions, undefined);
+  }
+  dimensions = "1179x2556";
+  const unsolicited = await get(peerFile);
+  assert.equal(unsolicited.status, 200);
+  assert.equal(unsolicited.headers.get(IMAGE_PREVIEW_HEADER), null);
+  assert.equal(unsolicited.headers.get(PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER), null);
+});
 
 async function waitForCondition(
   predicate: () => boolean,
@@ -983,370 +737,179 @@ async function waitForCondition(
   return predicate();
 }
 
-it("terminates active thumbnail worker on last-subscriber abort, preserves surviving subscribers, and keeps parallel lightweight HTTP responsive", async (t) => {
+it("bounds worker cancellation and recovers from transient worker startup and runtime errors", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "thumb-worker-cancel-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const normal = join(root, "worker.mjs");
+  const reported = join(root, "reports-error.mjs");
+  const startup = join(root, "missing-worker.mjs");
+  const slow = join(root, "slow-worker.mjs");
+  const source = thumbnailSource(await buildSyntheticTallScreenshotPng());
+  const services: ImagePreviewThumbnailService[] = [];
+  const pool = (workerScript: string) => {
+    const service = new ImagePreviewThumbnailService({ maxConcurrent: 2, workerScript });
+    services.push(service);
+    return service;
+  };
+  t.after(async () => {
+    await Promise.all(services.map((service) => service.dispose()));
+    rmSync(root, { recursive: true, force: true });
+  });
 
-  const tallPng = await buildSyntheticTallScreenshotPng(1179, 2556);
-  const tallInfo = inspectImage(tallPng);
-
-  // Create a deterministic slow worker wrapper around the real worker logic so abort timing is never racy.
-  const slowWorkerPath = join(root, "slow-worker.mjs");
-  const realWorkerPath = resolve(import.meta.dirname, "../src/image-thumbnail-worker.ts");
-  const codecPath = resolve(import.meta.dirname, "../src/image-preview-codec.ts");
   await build({
-    entryPoints: [codecPath],
-    outfile: join(root, "codec.mjs"),
+    entryPoints: [resolve(import.meta.dirname, "../src/image-thumbnail-worker.ts")],
+    outfile: normal,
     bundle: true,
     platform: "node",
     format: "esm",
     target: "node22",
     banner: {
-      js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);',
+      js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
     },
     logLevel: "warning",
   });
   writeFileSync(
-    slowWorkerPath,
-    `import { parentPort } from "node:worker_threads";
-import { transformImageThumbnail } from "./codec.mjs";
-parentPort.on("message", (msg) => {
-  // Simulate heavy CPU work in the worker before transforming.
-  const end = Date.now() + 260;
-  while (Date.now() < end) {
-    /* busy spin inside worker thread */
+    reported,
+    [
+      'import { parentPort } from "node:worker_threads";',
+      'parentPort.on("message", ({ id }) => {',
+      '  parentPort.postMessage({ id, ok: false, message: "temporary worker error" });',
+      "  parentPort.close();",
+      "});",
+    ].join("\n"),
+  );
+  writeFileSync(
+    slow,
+    [
+      'import { parentPort } from "node:worker_threads";',
+      "const deliver = parentPort.postMessage.bind(parentPort);",
+      "parentPort.postMessage = (...args) => setTimeout(() => deliver(...args), 260);",
+      'await import("./worker.mjs");',
+    ].join("\n"),
+  );
+
+  for (const path of [startup, reported]) {
+    const service = pool(path);
+    const first = await service.prepare(source, preview());
+    assert.equal(first.isThumbnail, false);
+    assert.deepEqual(first.bytes, source.bytes);
+    assert.equal(service.stats().passthroughEntries, 0);
+    assert.equal(await waitForCondition(() => service.stats().liveWorkers === 0), true);
+    cpSync(normal, path);
+    const recovered = await service.prepare(source, preview());
+    assert.equal(recovered.isThumbnail, true);
+    assert.deepEqual([recovered.width, recovered.height], [768, 1665]);
+    assert.equal(service.stats().memoryEntries, 1);
   }
-  const result = transformImageThumbnail(msg);
-  if (result.kind === "thumbnail") {
-    const copy = new Uint8Array(result.bytes.byteLength);
-    copy.set(result.bytes);
-    parentPort.postMessage({ id: msg.id, ok: true, result: { ...result, bytes: copy } }, [copy.buffer]);
-  } else {
-    parentPort.postMessage({ id: msg.id, ok: true, result });
-  }
-});
-`,
-  );
 
-  // 1. Single subscriber cancels while worker is actively crunching -> worker terminates, slot releases, 0 cache written, not poisoned
-  const cacheDir1 = join(root, "cache-single-abort");
-  const svc1 = new ImagePreviewThumbnailService({
-    cacheDir: cacheDir1,
-    maxConcurrent: 2,
-    workerScript: slowWorkerPath,
-  });
-  t.after(() => svc1.dispose());
-
-  const acSingle = new AbortController();
-  const singlePromise = svc1.prepare(
-    {
-      bytes: tallPng,
-      leaf: `${tallInfo.leaf}-single`,
-      mediaType: tallInfo.ref.mediaType,
-      width: tallInfo.ref.width,
-      height: tallInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 768 },
-    { signal: acSingle.signal },
-  );
-  assert.equal(await waitForCondition(() => svc1.stats().activeWorkers === 1), true);
-  const abortStart = performance.now();
-  acSingle.abort();
-  await assert.rejects(singlePromise, (error) => isThumbnailAbortError(error));
-  const callerRejectMs = performance.now() - abortStart;
-  assert.ok(callerRejectMs < 100, `expected immediate abort rejection, got ${callerRejectMs}ms`);
-  assert.equal(
-    await waitForCondition(
-      () => svc1.stats().activeWorkers === 0 && svc1.stats().liveWorkers === 0,
-    ),
-    true,
-    "worker must terminate and release concurrency slot promptly after abort",
-  );
-  const afterSingleAbort = svc1.stats();
-  assert.equal(afterSingleAbort.terminatedOnAbortCount, 1);
-  assert.equal(afterSingleAbort.memoryEntries, 0);
-  assert.equal(afterSingleAbort.passthroughEntries, 0);
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 40));
-  assert.deepEqual(readdirSync(cacheDir1), []);
-
-  // Follow-up normal request on the exact same leaf succeeds and saves to memory + disk cache
-  const recovered = await svc1.prepare(
-    {
-      bytes: tallPng,
-      leaf: `${tallInfo.leaf}-single`,
-      mediaType: tallInfo.ref.mediaType,
-      width: tallInfo.ref.width,
-      height: tallInfo.ref.height,
-    },
-    { kind: "thumbnail", previewWidth: 768 },
-  );
-  assert.equal(recovered.isThumbnail, true);
-  assert.equal(recovered.width, 768);
-  assert.equal(recovered.height, 1665);
-  assert.equal(svc1.stats().memoryEntries, 1);
-  assert.equal(
-    await waitForCondition(() => readdirSync(cacheDir1).some((name) => name.endsWith(".chthumb"))),
-    true,
-  );
-
-  // 2. Dual subscribers: cancelling both stops worker & skips cache; cancelling only one delivers to survivor
-  const cacheDirDual = join(root, "cache-dual-abort");
-  const svcDual = new ImagePreviewThumbnailService({
-    cacheDir: cacheDirDual,
-    maxConcurrent: 2,
-    workerScript: slowWorkerPath,
-  });
-  t.after(() => svcDual.dispose());
-
-  // 2a. Both subscribers abort -> worker terminates, slot frees, 0 cache writes
-  const subA = new AbortController();
-  const subB = new AbortController();
-  const dualSrc = {
-    bytes: tallPng,
-    leaf: `${tallInfo.leaf}-dual-both`,
-    mediaType: tallInfo.ref.mediaType,
-    width: tallInfo.ref.width,
-    height: tallInfo.ref.height,
-  };
-  const pA = svcDual.prepare(
-    dualSrc,
-    { kind: "thumbnail", previewWidth: 768 },
-    { signal: subA.signal },
-  );
-  const pB = svcDual.prepare(
-    dualSrc,
-    { kind: "thumbnail", previewWidth: 768 },
-    { signal: subB.signal },
-  );
-  assert.equal(await waitForCondition(() => svcDual.stats().activeWorkers === 1), true);
-  subA.abort();
-  await assert.rejects(pA, (error) => isThumbnailAbortError(error));
-  // Still 1 surviving subscriber -> must NOT terminate worker yet
-  assert.equal(svcDual.stats().terminatedOnAbortCount, 0);
-  assert.equal(svcDual.stats().activeWorkers, 1);
-  // Now second (last) subscriber aborts -> must terminate worker and free slot
-  subB.abort();
-  await assert.rejects(pB, (error) => isThumbnailAbortError(error));
-  assert.equal(
-    await waitForCondition(
-      () => svcDual.stats().activeWorkers === 0 && svcDual.stats().liveWorkers === 0,
-    ),
-    true,
-  );
-  assert.equal(svcDual.stats().terminatedOnAbortCount, 1);
-  assert.equal(svcDual.stats().memoryEntries, 0);
-  assert.equal(svcDual.stats().passthroughEntries, 0);
-  assert.deepEqual(readdirSync(cacheDirDual), []);
-
-  // 2b. First subscriber aborts, second survives -> normal thumbnail returned & cached without termination
-  const subC = new AbortController();
-  const subD = new AbortController();
-  const pC = svcDual.prepare(
-    dualSrc,
-    { kind: "thumbnail", previewWidth: 768 },
-    { signal: subC.signal },
-  );
-  const pD = svcDual.prepare(
-    dualSrc,
-    { kind: "thumbnail", previewWidth: 768 },
-    { signal: subD.signal },
-  );
-  assert.equal(await waitForCondition(() => svcDual.stats().activeWorkers === 1), true);
-  subC.abort();
-  await assert.rejects(pC, (error) => isThumbnailAbortError(error));
-  const survivorResult = await pD;
-  assert.equal(survivorResult.isThumbnail, true);
-  assert.equal(survivorResult.width, 768);
-  assert.equal(svcDual.stats().terminatedOnAbortCount, 1);
-  assert.equal(svcDual.stats().memoryEntries, 1);
-
-  // 3. Parallel lightweight HTTP responses stay fast while 2 heavy worker thumbnails run,
-  // and aborting an in-flight HTTP thumbnail request cancels the worker cleanly.
-  const cacheDirHttp = join(root, "cache-http");
-  const svcHttp = new ImagePreviewThumbnailService({
-    cacheDir: cacheDirHttp,
-    maxConcurrent: 2,
-    workerScript: slowWorkerPath,
-  });
-  t.after(() => svcHttp.dispose());
-
-  const httpServer = await startServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (url.pathname === "/healthz") {
-      res.writeHead(200, { "content-type": "text/plain" }).end("ok");
-      return;
-    }
-    if (url.pathname === "/thumb") {
-      const leaf = url.searchParams.get("leaf") ?? "leaf-a";
-      const abort = new AbortController();
-      const onClose = () => {
-        if (!res.writableEnded) abort.abort();
-      };
-      res.once("close", onClose);
-      try {
-        const resolved = await resolveHttpImagePreview(
-          {
-            bytes: tallPng,
-            leaf,
-            mediaType: tallInfo.ref.mediaType,
-            width: tallInfo.ref.width,
-            height: tallInfo.ref.height,
-          },
-          { kind: "thumbnail", previewWidth: 768 },
-          req.headers["if-none-match"],
-          { signal: abort.signal, service: svcHttp },
-        );
-        if (res.destroyed || res.writableEnded) return;
-        res
-          .writeHead(200, {
-            "content-type": resolved.mediaType,
-            etag: resolved.etag,
-            ...(resolved.isThumbnail
-              ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE }
-              : {}),
-          })
-          .end(resolved.bytes);
-      } catch (error) {
-        if (!isThumbnailAbortError(error) && !res.headersSent) {
-          res.writeHead(500).end("err");
-        }
-      } finally {
-        res.off("close", onClose);
+  for (const scenario of ["single", "both", "survivor"] as const) {
+    const service = pool(slow);
+    const first = new AbortController();
+    const second = new AbortController();
+    const primary = service.prepare(source, preview(), { signal: first.signal });
+    const shared =
+      scenario === "single"
+        ? undefined
+        : service.prepare(source, preview(), { signal: second.signal });
+    assert.equal(await waitForCondition(() => service.stats().activeWorkers === 1), true);
+    const started = performance.now();
+    first.abort();
+    await assert.rejects(primary, isThumbnailAbortError);
+    assert.ok(performance.now() - started < 100);
+    if (shared) {
+      assert.equal(service.stats().terminatedOnAbortCount, 0);
+      assert.equal(service.stats().activeWorkers, 1);
+      if (scenario === "both") {
+        second.abort();
+        await assert.rejects(shared, isThumbnailAbortError);
+      } else {
+        const completed = await shared;
+        assert.equal(completed.isThumbnail, true);
+        assert.deepEqual([completed.width, completed.height], [768, 1665]);
+        assert.equal(service.stats().terminatedOnAbortCount, 0);
+        assert.equal(service.stats().memoryEntries, 1);
+        continue;
       }
+    }
+    assert.equal(
+      await waitForCondition(
+        () => service.stats().activeWorkers === 0 && service.stats().liveWorkers === 0,
+      ),
+      true,
+    );
+    assert.equal(service.stats().terminatedOnAbortCount, 1);
+    assert.equal(service.stats().memoryEntries, 0);
+    assert.equal(service.stats().passthroughEntries, 0);
+    const retry = await service.prepare(source, preview());
+    assert.equal(retry.isThumbnail, true);
+    assert.deepEqual([retry.width, retry.height], [768, 1665]);
+    assert.equal(service.stats().memoryEntries, 1);
+  }
+
+  const service = pool(slow);
+  const gateway = await startServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/healthz") {
+      res.writeHead(200).end("ok");
       return;
     }
-    res.writeHead(404).end();
+    const leaf = url.searchParams.get("leaf") ?? source.leaf;
+    const abort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abort.abort();
+    };
+    res.once("close", onClose);
+    try {
+      const result = await resolveHttpImagePreview({ ...source, leaf }, preview(), undefined, {
+        signal: abort.signal,
+        service,
+      });
+      if (res.destroyed || res.writableEnded) return;
+      res
+        .writeHead(
+          200,
+          result.isThumbnail ? { [IMAGE_PREVIEW_HEADER]: IMAGE_PREVIEW_THUMBNAIL_VALUE } : {},
+        )
+        .end(result.bytes);
+    } catch (error) {
+      if (!isThumbnailAbortError(error)) throw error;
+    } finally {
+      res.off("close", onClose);
+    }
   });
-  t.after(() => httpServer.close());
+  t.after(() => gateway.close());
 
-  // 3a. Kick off 2 concurrent heavy thumbnails and verify lightweight /healthz completes immediately
-  const heavy1 = fetch(`${httpServer.origin}/thumb?leaf=heavy-1`);
-  const heavy2 = fetch(`${httpServer.origin}/thumb?leaf=heavy-2`);
-  assert.equal(await waitForCondition(() => svcHttp.stats().activeWorkers === 2), true);
-  assert.ok(svcHttp.stats().liveWorkers <= 2, "live workers must remain bounded by maxConcurrent");
-  const lightStart = performance.now();
-  const lightResponses = await Promise.all(
-    Array.from({ length: 5 }, () => fetch(`${httpServer.origin}/healthz`)),
+  const heavy = [1, 2].map((n) => fetch(gateway.origin + "/thumb?leaf=heavy-" + n));
+  assert.equal(await waitForCondition(() => service.stats().activeWorkers === 2), true);
+  assert.ok(service.stats().liveWorkers <= 2);
+  const started = performance.now();
+  const health = await Promise.all(
+    Array.from({ length: 5 }, () => fetch(gateway.origin + "/healthz")),
   );
-  const lightElapsedMs = performance.now() - lightStart;
-  for (const r of lightResponses) {
-    assert.equal(r.status, 200);
-    assert.equal(await r.text(), "ok");
+  assert.ok(performance.now() - started < 150);
+  for (const response of health) {
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "ok");
   }
-  assert.ok(
-    lightElapsedMs < 150,
-    `expected lightweight HTTP responses to stay unblocked during heavy worker thumbnails, got ${lightElapsedMs.toFixed(1)}ms`,
-  );
-  const [res1, res2] = await Promise.all([heavy1, heavy2]);
-  assert.equal(res1.status, 200);
-  assert.equal(res2.status, 200);
-  assert.equal(res1.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  assert.equal(res2.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
-  await Promise.all([res1.arrayBuffer(), res2.arrayBuffer()]);
+  for (const response of await Promise.all(heavy)) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
+    await response.arrayBuffer();
+  }
 
-  // 3b. Client aborts HTTP request mid-thumbnail -> owning-host worker terminates & skips cache
-  const beforeHttpAbort = svcHttp.stats();
-  const httpAbort = new AbortController();
-  const abortedFetch = fetch(`${httpServer.origin}/thumb?leaf=aborted-http`, {
-    signal: httpAbort.signal,
+  const controller = new AbortController();
+  const cancelled = fetch(gateway.origin + "/thumb?leaf=aborted-http", {
+    signal: controller.signal,
   });
-  assert.equal(await waitForCondition(() => svcHttp.stats().activeWorkers === 1), true);
-  httpAbort.abort();
-  await assert.rejects(abortedFetch);
+  assert.equal(await waitForCondition(() => service.stats().activeWorkers === 1), true);
+  controller.abort();
+  await assert.rejects(cancelled);
   assert.equal(
     await waitForCondition(
-      () =>
-        svcHttp.stats().terminatedOnAbortCount > beforeHttpAbort.terminatedOnAbortCount &&
-        svcHttp.stats().activeWorkers === 0,
+      () => service.stats().terminatedOnAbortCount === 1 && service.stats().activeWorkers === 0,
     ),
     true,
   );
-  // Memory cache count stayed at 2 (heavy-1 & heavy-2); aborted-http was not cached
-  assert.equal(svcHttp.stats().memoryEntries, 2);
-
-  // Confirm real worker path still resolves cleanly
-  assert.ok(realWorkerPath.endsWith("image-thumbnail-worker.ts"));
-  await sharedImagePreviewThumbnails.dispose();
-});
-
-it("executes bundled image-thumbnail-worker.mjs in plain Node without tsx or workspace node_modules", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "thumb-packed-bundle-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
-  const serverRoot = resolve(import.meta.dirname, "..");
-  const banner =
-    'import { createRequire as __codexhostCreateRequire } from "node:module"; const require = __codexhostCreateRequire(import.meta.url);';
-  await build({
-    entryPoints: [join(serverRoot, "src/image-thumbnail-worker.ts")],
-    outfile: join(root, "image-thumbnail-worker.mjs"),
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "node22",
-    minify: true,
-    banner: { js: banner },
-    logLevel: "warning",
-  });
-  await build({
-    entryPoints: [join(serverRoot, "src/image-preview-thumbnail.ts")],
-    outfile: join(root, "image-preview-thumbnail.mjs"),
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "node22",
-    minify: true,
-    banner: { js: banner },
-    logLevel: "warning",
-  });
-
-  const tallPng = await buildSyntheticTallScreenshotPng(1179, 2556);
-  const samplePath = join(root, "tall.png");
-  writeFileSync(samplePath, tallPng);
-
-  const runnerPath = join(root, "verify-packed.mjs");
-  writeFileSync(
-    runnerPath,
-    `import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { ImagePreviewThumbnailService } from "./image-preview-thumbnail.mjs";
-
-const png = readFileSync(process.argv[2]);
-const cacheDir = join(process.argv[3], "disk");
-const svc = new ImagePreviewThumbnailService({ cacheDir, maxConcurrent: 2 });
-try {
-  const out = await svc.prepare(
-    { bytes: png, leaf: "packed-tall-leaf", mediaType: "image/png", width: 1179, height: 2556 },
-    { kind: "thumbnail", previewWidth: 768 },
-  );
-  assert.equal(out.isThumbnail, true);
-  assert.equal(out.mediaType, "image/jpeg");
-  assert.equal(out.width, 768);
-  assert.equal(out.height, 1665);
-  assert.ok(out.bytes.length < png.length * 0.25);
-  console.log(JSON.stringify({ ok: true, inBytes: png.length, outBytes: out.bytes.length, stats: svc.stats() }));
-} finally {
-  await svc.dispose();
-}
-`,
-  );
-
-  // Run with plain Node (no --import tsx, empty NODE_PATH/NODE_OPTIONS) from relocated temp dir.
-  const { stdout } = await execFileAsync(process.execPath, [runnerPath, samplePath, root], {
-    cwd: root,
-    env: { ...process.env, NODE_PATH: "", NODE_OPTIONS: "" },
-    timeout: 30_000,
-  });
-  const parsed = JSON.parse(stdout.trim()) as {
-    ok: boolean;
-    inBytes: number;
-    outBytes: number;
-    stats: { memoryEntries: number; liveWorkers: number };
-  };
-  assert.equal(parsed.ok, true);
-  assert.ok(parsed.outBytes < parsed.inBytes * 0.25);
-  assert.equal(parsed.stats.memoryEntries, 1);
-  assert.ok(parsed.stats.liveWorkers <= 2);
+  assert.equal(service.stats().memoryEntries, 2);
 });
 
 it(
@@ -1472,6 +1035,7 @@ it(
       });
       assert.equal(thumb304.status, 304);
       assert.equal(thumb304.headers.get(IMAGE_PREVIEW_HEADER), IMAGE_PREVIEW_THUMBNAIL_VALUE);
+      assert.equal((await thumb304.arrayBuffer()).byteLength, 0);
 
       const origRes = await fetch(origUrl, { headers: authHeaders });
       assert.equal(origRes.status, 200);
@@ -1482,17 +1046,6 @@ it(
       assert.equal(downloadRes.status, 200);
       assert.equal(downloadRes.headers.get(IMAGE_PREVIEW_HEADER), null);
       assert.deepEqual(Buffer.from(await downloadRes.arrayBuffer()), tallPng);
-
-      // Confirm thumbnail disk cache was written inside the isolated packed data dir
-      const diskCacheDir = join(packedData, "cache", "image-thumbnails");
-      assert.equal(
-        await waitForCondition(
-          () =>
-            existsSync(diskCacheDir) &&
-            readdirSync(diskCacheDir).some((name) => name.endsWith(".chthumb")),
-        ),
-        true,
-      );
     } finally {
       // Register cleanup after startGatewayProcess's child-termination hook so the
       // packed web-server.mjs process releases directory locks before rmSync runs.

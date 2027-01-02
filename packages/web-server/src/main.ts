@@ -18,7 +18,6 @@ import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { serveLocalImage } from "./local-image-http.ts";
-import { configureSharedImageThumbnailCacheDir } from "./image-preview-thumbnail.ts";
 import { peerPairingEnabled } from "./peer-pairing-http.ts";
 import { resolvePeerSelfOrigin, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { createPeerUpdateController } from "./peer-update-http.ts";
@@ -741,7 +740,6 @@ async function resolvePeerEpoch(): Promise<string | undefined> {
   return peerEpoch;
 }
 const peerAttachments = new RemotePeerAttachments();
-configureSharedImageThumbnailCacheDir(data);
 const localPeerNodeId = loadOrCreatePeerNodeId(data);
 const allowLoopbackPeers = process.env.CODEXHOST_ALLOW_LOOPBACK_PEERS === "1";
 const peerUpdateController = createPeerUpdateController({

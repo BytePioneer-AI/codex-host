@@ -8,6 +8,27 @@ import { inspectImageHeader, WEB_IMAGE_LIMITS } from "./web-images.ts";
 
 export type PeerImagePreviewKind = typeof IMAGE_PREVIEW_THUMBNAIL_VALUE;
 
+export const PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER = "X-CodexHost-Image-Original-Dimensions";
+
+/** Accept only bounded original dimensions that could contain the decoded preview. */
+export function peerImageOriginalDimensions(
+  value: string | null,
+  preview: { width: number; height: number },
+): { width: number; height: number } | undefined {
+  const match = /^([1-9]\d{0,7})x([1-9]\d{0,7})$/u.exec(value ?? "");
+  if (!match) return undefined;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (
+    width < preview.width ||
+    height < preview.height ||
+    width * height > WEB_IMAGE_LIMITS.maxImagePixels
+  ) {
+    return undefined;
+  }
+  return { width, height };
+}
+
 export const PEER_IMAGE_SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy": "sandbox; default-src 'none'",

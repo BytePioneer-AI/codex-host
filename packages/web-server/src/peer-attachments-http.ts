@@ -18,7 +18,11 @@ import {
   parseImagePreviewRequest,
   resolveHttpImagePreview,
 } from "./image-preview-thumbnail.ts";
-import { PEER_IMAGE_SECURITY_HEADERS, peerImageCacheHeaders } from "./peer-image-http.ts";
+import {
+  PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER,
+  PEER_IMAGE_SECURITY_HEADERS,
+  peerImageCacheHeaders,
+} from "./peer-image-http.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
 import { PEER_PROMPT_INCLUDE_TURN_ID } from "./ch-sessions.ts";
 import type { WebFiles } from "./web-files.ts";
@@ -430,6 +434,12 @@ async function handleFile(
       ...headers,
       "Content-Type": resolved.mediaType,
       "Content-Length": String(resolved.bytes.length),
+      ...(resolved.isThumbnail
+        ? {
+            [PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER]:
+              String(resolved.originalWidth) + "x" + String(resolved.originalHeight),
+          }
+        : {}),
     });
     response.end(isHead ? undefined : resolved.bytes);
   } catch (error) {

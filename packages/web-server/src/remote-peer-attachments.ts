@@ -15,7 +15,7 @@ import {
   type ImagePreviewRequest,
 } from "./image-preview-thumbnail.ts";
 import { GENERATED_IMAGE_PREFIX, readGeneratedImageBytes } from "./generated-images.ts";
-import type { AuthorizedBinaryAttachment } from "./ch-attachments.ts";
+import type { AuthorizedBinaryAttachment, AuthorizedImageRef } from "./ch-attachments.ts";
 import {
   imagePath,
   localImagePath,
@@ -25,10 +25,12 @@ import {
 import { peerFetch, type PeerHostClient } from "./peer-host-client.ts";
 import {
   matchesImageETag,
+  PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER,
   PEER_IMAGE_SECURITY_HEADERS,
   peerImageCacheHeaders,
   peerImageETag,
   peerImageLength,
+  peerImageOriginalDimensions,
   peerImagePreviewHeader,
   readPeerImageBytes,
   servePeerImageBody,
@@ -44,9 +46,8 @@ export type PeerAttachmentEndpoint = Pick<PeerHostClient, "record" | "state" | "
 
 export type PeerUploadTarget = { threadId: string } | { scope: string };
 
-export interface PeerImageAttachmentRef extends WebImageRef {
-  name: string;
-}
+export interface PeerImageAttachmentRef
+  extends WebImageRef, Pick<AuthorizedImageRef, "name" | "originalDimensions"> {}
 
 export interface PeerAttachmentProjector {
   projectInput(content: unknown[]): unknown[];
@@ -500,8 +501,21 @@ export class RemotePeerAttachments {
       }
       throw new RpcError("session/attachment-not-found", "The referenced image is unavailable.");
     }
+    // Use projected dimensions if available; path placeholders have none.
+    const originalDimensions = upstreamPreview
+      ? (expected.originalDimensions ??
+        peerImageOriginalDimensions(
+          response.headers.get(PEER_IMAGE_ORIGINAL_DIMENSIONS_HEADER),
+          image.ref,
+        ))
+      : undefined;
     return {
-      attachment: { ...expected, ...image.ref, attachmentId },
+      attachment: {
+        ...expected,
+        ...image.ref,
+        attachmentId,
+        ...(originalDimensions ? { originalDimensions } : {}),
+      },
       bytes: image.bytes,
       etag: upstreamEtag ?? `"${image.leaf}"`,
       fromRemotePeer: true,

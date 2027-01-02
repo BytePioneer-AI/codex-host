@@ -34,6 +34,7 @@ import { startServer } from "./support/server.ts";
 
 const PNG_BYTES = Buffer.from(PNG, "base64");
 const NON_ASCII_FILENAME = '屏幕截图 🚀 "quote".png';
+const NON_ASCII_DISK_FILENAME = NON_ASCII_FILENAME.replaceAll('"', "");
 
 function createLocalView(attachments: ChAttachments, id: string, input: unknown[]) {
   const host = new FakeChHost();
@@ -58,7 +59,7 @@ it("shared reader returns raw local bytes matching legacy RPC base64 for history
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const attachments = new ChAttachments(new WebImages(new DataDir(join(root, "web"))));
 
-  const userPath = join(root, NON_ASCII_FILENAME);
+  const userPath = join(root, NON_ASCII_DISK_FILENAME);
   const viewPath = join(root, "viewed.png");
   const queuedPath = join(root, "queued.png");
   writeFileSync(userPath, PNG_BYTES);
@@ -318,7 +319,7 @@ it("/api/session-attachment enforces auth, same-origin, param whitelist, 304 ord
   const root = mkdtempSync(join(tmpdir(), "session-attachment-http-e2e-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
-  const imageFilePath = join(root, NON_ASCII_FILENAME);
+  const imageFilePath = join(root, NON_ASCII_DISK_FILENAME);
   writeFileSync(imageFilePath, PNG_BYTES);
   const content = nativeImageInput(imageFilePath, "Non-ASCII screenshot", NON_ASCII_FILENAME);
   const desktopThread = host.add("desktop", "/project");

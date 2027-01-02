@@ -1696,7 +1696,7 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     signal.abort();
     await rejected;
     pending.resolve(
-      new Response(new Blob(["preview"]), {
+      new Response("preview", {
         headers: { "Cache-Control": "no-store", [IMAGE_PREVIEW_RESPONSE_HEADER]: "thumbnail" },
       }),
     );
@@ -1712,7 +1712,7 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     const cache = new ControlledImageThumbnailCache({ persistentStore: store });
     const url = "http://localhost:4400/api/codexhost/groups/image?id=web-image:corrupt";
     const request = (noStore: boolean) =>
-      new Response(new Blob(["preview"]), {
+      new Response("preview", {
         headers: {
           "Cache-Control": noStore ? "no-store" : "private, max-age=60",
           ETag: '"v1"',
